@@ -581,7 +581,27 @@ export function getTableStatus(
   return "free";
 }
 
+const cleanupLastRun = new Map<string, number>();
+const cleanupInFlight = new Map<string, Promise<void>>();
+
 export async function autoCleanupSessions(hotelId: string) {
+  const inFlight = cleanupInFlight.get(hotelId);
+  if (inFlight) return inFlight;
+
+  const lastRun = cleanupLastRun.get(hotelId) || 0;
+  if (Date.now() - lastRun < 60_000) return;
+
+  const operation = runAutoCleanup(hotelId);
+  cleanupInFlight.set(hotelId, operation);
+  try {
+    await operation;
+    cleanupLastRun.set(hotelId, Date.now());
+  } finally {
+    cleanupInFlight.delete(hotelId);
+  }
+}
+
+async function runAutoCleanup(hotelId: string) {
   const sb = admin();
   const now = Date.now();
   // 2. Auto-cancel unpaid QS orders abandoned for 10 minutes.
@@ -592,48 +612,50 @@ export async function autoCleanupSessions(hotelId: string) {
   const sixHoursAgo = new Date(now - 6 * 60 * 60 * 1000).toISOString();
 
   // 0. Quick Service (no table) ready orders forgotten for 5 mins are auto-collected.
-  // QR-takeaway virtual-table sessions (table_number >= 900000) are EXCLUDED so customers
-  // can keep tracking their order until staff marks it collected.
+  // Aggregator and manually-created takeaway orders always require explicit collection.
   const fiveMinsAgo = new Date(now - 5 * 60 * 1000).toISOString();
-  await sb.from("table_sessions")
-    .update({ status: "closed", closed_at: new Date().toISOString() })
-    .eq("hotel_id", hotelId)
-    .eq("status", "ready_for_pickup")
-    .is("table_number", null)
-    .lt("start_time", fiveMinsAgo);
+  await Promise.all([
+    sb.from("table_sessions")
+      .update({ status: "closed", closed_at: new Date().toISOString() })
+      .eq("hotel_id", hotelId)
+      .eq("status", "ready_for_pickup")
+      .eq("order_type", "direct")
+      .is("table_number", null)
+      .lt("start_time", fiveMinsAgo),
 
-  // 1. Unpaid virtual-takeaway ready orders are never auto-closed: staff must collect payment
-  // and explicitly mark them collected. Only PAID ones left uncollected for 6h are closed.
-  await sb.from("table_sessions")
-    .update({ status: "closed", closed_at: new Date().toISOString(), end_time: new Date().toISOString() })
-    .eq("hotel_id", hotelId)
-    .eq("status", "ready_for_pickup")
-    .gte("table_number", 900000)
-    .not("payment_method", "is", null)
-    .lt("start_time", sixHoursAgo);
+    // 1. Unpaid virtual-takeaway ready orders are never auto-closed: staff must collect payment
+    // and explicitly mark them collected. Only PAID ones left uncollected for 6h are closed.
+    sb.from("table_sessions")
+      .update({ status: "closed", closed_at: new Date().toISOString(), end_time: new Date().toISOString() })
+      .eq("hotel_id", hotelId)
+      .eq("status", "ready_for_pickup")
+      .gte("table_number", 900000)
+      .not("payment_method", "is", null)
+      .lt("start_time", sixHoursAgo),
 
-  // 1b. QR takeaway (virtual table) sessions that were opened but never got a single item.
-  await sb.from("table_sessions")
-    .update({ status: "cancelled", closed_at: new Date().toISOString() })
-    .eq("hotel_id", hotelId)
-    .gte("table_number", 900000)
-    .eq("status", "open")
-    .eq("subtotal", 0)
-    .lt("start_time", twoHoursAgo);
+    // 1b. QR takeaway (virtual table) sessions that were opened but never got a single item.
+    sb.from("table_sessions")
+      .update({ status: "cancelled", closed_at: new Date().toISOString() })
+      .eq("hotel_id", hotelId)
+      .gte("table_number", 900000)
+      .eq("status", "open")
+      .eq("subtotal", 0)
+      .lt("start_time", twoHoursAgo),
 
-  // 2. Auto-cancel unpaid QS orders abandoned for 10 mins
-  await sb.from("table_sessions")
-    .update({ status: "cancelled", closed_at: new Date().toISOString() })
-    .eq("hotel_id", hotelId)
-    .eq("status", "payment_pending")
-    .lt("start_time", tenMinsAgo);
-    
-  // 3. Auto-discard stale drafts that were never submitted
-  await sb.from("table_sessions")
-    .update({ status: "cancelled", closed_at: new Date().toISOString() })
-    .eq("hotel_id", hotelId)
-    .eq("status", "draft")
-    .lt("start_time", twoHoursAgo);
+    // 2. Auto-cancel unpaid QS orders abandoned for 10 mins
+    sb.from("table_sessions")
+      .update({ status: "cancelled", closed_at: new Date().toISOString() })
+      .eq("hotel_id", hotelId)
+      .eq("status", "payment_pending")
+      .lt("start_time", tenMinsAgo),
+
+    // 3. Auto-discard stale drafts that were never submitted
+    sb.from("table_sessions")
+      .update({ status: "cancelled", closed_at: new Date().toISOString() })
+      .eq("hotel_id", hotelId)
+      .eq("status", "draft")
+      .lt("start_time", twoHoursAgo),
+  ]);
 }
 
 export async function getOrCreateQuickServiceSession(hotelId: string, expectedSessionId?: string | null, orderType: 'direct' | 'takeaway' = 'direct') {
@@ -683,7 +705,7 @@ export async function getOrCreateQuickServiceSession(hotelId: string, expectedSe
 }
 
 export async function createStandaloneSession(
-  hotelId: string, 
+  hotelId: string,
   orderType: "takeaway" | "delivery" | "zomato" | "swiggy" | "direct",
   details?: {
     customerName?: string;
@@ -694,15 +716,41 @@ export async function createStandaloneSession(
   }
 ) {
   const sb = admin();
-  const { data: hotel } = await sb.from("hotels").select("*").eq("id", hotelId).single<Hotel>();
+  const externalOrderId = details?.externalOrderId?.trim() || null;
+
+  async function findExistingOrder() {
+    if (!externalOrderId) return null;
+    const { data, error } = await sb
+      .from("table_sessions")
+      .select("*, session_items(*)")
+      .eq("hotel_id", hotelId)
+      .eq("order_type", orderType)
+      .eq("external_order_id", externalOrderId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data;
+  }
+
+  const [{ data: hotel }, existingOrder] = await Promise.all([
+    sb.from("hotels").select("*").eq("id", hotelId).single<Hotel>(),
+    findExistingOrder(),
+  ]);
   if (!hotel) throw new Error("Hotel not found");
+
+  if (existingOrder) {
+    return {
+      session: mapTableSession(existingOrder as TableSession, existingOrder.session_items || []),
+      hotel,
+      created: false,
+    };
+  }
 
   if (hotel.status === "paused" || hotel.status === "suspended") {
     return { error: "paused" as const, hotel };
   }
 
   const { data: orderNumber, error: rpcError } = await sb.rpc("generate_daily_order_number", { p_hotel_id: hotelId });
-  const nextOrderNumber = orderNumber || 1;
+  if (rpcError || !orderNumber) throw new Error(rpcError?.message || "Failed to generate order number");
 
   const { data: newSession, error: createError } = await sb.from("table_sessions").insert({
     hotel_id: hotelId,
@@ -714,14 +762,25 @@ export async function createStandaloneSession(
     total: 0,
     discount_amount: 0,
     customer_count: 1,
-    order_number: nextOrderNumber,
+    order_number: orderNumber,
     order_type: orderType,
     customer_name: details?.customerName || null,
     customer_phone: details?.customerPhone || null,
     customer_address: details?.customerAddress || null,
     delivery_partner_name: details?.deliveryPartnerName || null,
-    external_order_id: details?.externalOrderId || null,
+    external_order_id: externalOrderId,
   }).select().single();
+
+  if (createError?.code === "23505") {
+    const concurrentOrder = await findExistingOrder();
+    if (concurrentOrder) {
+      return {
+        session: mapTableSession(concurrentOrder as TableSession, concurrentOrder.session_items || []),
+        hotel,
+        created: false,
+      };
+    }
+  }
 
   if (createError || !newSession) {
     throw new Error(createError?.message || "Failed to create session");

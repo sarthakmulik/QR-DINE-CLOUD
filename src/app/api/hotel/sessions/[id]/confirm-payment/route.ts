@@ -33,13 +33,17 @@ export async function POST(
     await assignOrderNumber(sessionId);
 
     // Accept payment -> send to kitchen queue
-    const { error: updateErr } = await sb
+    const { data: updated, error: updateErr } = await sb
       .from("table_sessions")
       .update({ status: "open" })
-      .eq("id", sessionId);
+      .eq("id", sessionId)
+      .eq("hotel_id", hotelId)
+      .eq("status", "payment_pending")
+      .select("id")
+      .maybeSingle();
       
-    if (updateErr) {
-      throw new Error(updateErr.message);
+    if (updateErr || !updated) {
+      return NextResponse.json({ error: "Order payment was already processed" }, { status: 409 });
     }
     
     return NextResponse.json({ success: true });

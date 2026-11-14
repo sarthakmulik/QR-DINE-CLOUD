@@ -603,31 +603,39 @@ export default function TablesDashboardPage() {
   
   async function handleCreateStandaloneOrder(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    if (activeChannel === "takeaway" && !standaloneForm.customerName) {
+    if (activeChannel === "takeaway" && !standaloneForm.customerName.trim()) {
       return alert("Customer Name is required for Takeaway orders");
     }
+    if ((activeChannel === "zomato" || activeChannel === "swiggy") && !standaloneForm.externalOrderId.trim()) {
+      return alert("External Order ID is required for aggregator orders");
+    }
+
     setOpeningSession(true);
-    const res = await fetch("/api/hotel/sessions/standalone", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ 
-        orderType: activeChannel,
-        ...standaloneForm
-      }),
-    });
-    setOpeningSession(false);
-    if (res.ok) {
-      setShowStandaloneModal(false);
-      setStandaloneForm({ customerName: '', customerPhone: '', customerAddress: '', deliveryPartnerName: '', externalOrderId: '' });
-      const refreshedTables = await pollTables();
+    try {
+      const res = await fetch("/api/hotel/sessions/standalone", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orderType: activeChannel,
+          ...standaloneForm
+        }),
+      });
       const createdSessionData = await res.json();
-      const newlyOccupied = refreshedTables?.find((t: any) => t.currentSessionId === createdSessionData.id);
-      if (newlyOccupied) {
-        setSelected(newlyOccupied);
+      if (res.ok) {
+        setShowStandaloneModal(false);
+        setStandaloneForm({ customerName: '', customerPhone: '', customerAddress: '', deliveryPartnerName: '', externalOrderId: '' });
+        const refreshedTables = await pollTables();
+        const newlyOccupied = refreshedTables?.find((t: any) => t.currentSessionId === createdSessionData.id);
+        if (newlyOccupied) {
+          setSelected(newlyOccupied);
+        }
+      } else {
+        alert(createdSessionData.error || "Failed to create order");
       }
-    } else {
-      const err = await res.json();
-      alert(err.error || "Failed to create order");
+    } catch {
+      alert("Unable to create order. Check your connection and try again.");
+    } finally {
+      setOpeningSession(false);
     }
   }
 
@@ -1419,8 +1427,8 @@ export default function TablesDashboardPage() {
                 <input type="text" value={standaloneForm.deliveryPartnerName} onChange={e => setStandaloneForm({...standaloneForm, deliveryPartnerName: e.target.value})} className="w-full bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-700 rounded-xl p-3 text-sm" placeholder="e.g. Rahul (Zomato)" />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">External Order ID</label>
-                <input type="text" value={standaloneForm.externalOrderId} onChange={e => setStandaloneForm({...standaloneForm, externalOrderId: e.target.value})} className="w-full bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-700 rounded-xl p-3 text-sm" placeholder="e.g. ZOM123" />
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">External Order ID <span className="text-red-500">*</span></label>
+                <input type="text" required maxLength={120} value={standaloneForm.externalOrderId} onChange={e => setStandaloneForm({...standaloneForm, externalOrderId: e.target.value})} className="w-full bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-700 rounded-xl p-3 text-sm" placeholder="e.g. ZOM123" />
               </div>
             </>
           )}

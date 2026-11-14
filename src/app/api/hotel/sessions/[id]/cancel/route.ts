@@ -30,20 +30,33 @@ export async function POST(
     }
 
     if (session.status === "closed" || session.status === "cancelled") {
-      return NextResponse.json({ error: "Only active sessions can be cancelled" }, { status: 400 });
+      return NextResponse.json({ error: "Only active sessions can be cancelled" }, { status: 409 });
+    }
+
+    if (session.payment_method && session.status !== "payment_pending") {
+      return NextResponse.json(
+        { error: "Paid orders require a refund workflow and cannot be cancelled directly" },
+        { status: 409 }
+      );
     }
 
     const now = new Date().toISOString();
 
-    const { data: cancelled } = await sb
+    const { data: cancelled, error: cancelError } = await sb
       .from("table_sessions")
       .update({
         status: "cancelled",
         closed_at: now,
       })
       .eq("id", id)
+      .eq("hotel_id", hotelId)
+      .eq("status", session.status)
       .select("*")
-      .single<TableSession>();
+      .maybeSingle<TableSession>();
+
+    if (cancelError || !cancelled) {
+      return NextResponse.json({ error: "Order status changed before cancellation" }, { status: 409 });
+    }
 
     // Clear the table's current session pointer so it can be scanned again immediately
     if (session.table_id) {

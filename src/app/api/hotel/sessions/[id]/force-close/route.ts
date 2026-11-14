@@ -33,7 +33,14 @@ export async function POST(
     }
 
     if (session.status === "closed") {
-      return NextResponse.json({ error: "Session is already closed" }, { status: 400 });
+      return NextResponse.json({ error: "Session is already closed" }, { status: 409 });
+    }
+
+    if (session.status === "payment_pending") {
+      return NextResponse.json(
+        { error: "Confirm payment or cancel the order before collection" },
+        { status: 409 }
+      );
     }
 
     // Normalize + validate payment method (staff may type "cash", "upi", etc.)
@@ -50,7 +57,14 @@ export async function POST(
     }
 
     // Recalculate totals before closing to ensure accuracy
-    await recalculateSessionTotals(id);
+    const recalculated = await recalculateSessionTotals(id);
+
+    if (!session.table_id && Number(recalculated.total) > 0 && !session.payment_method && !paymentMethod) {
+      return NextResponse.json(
+        { error: "Select a payment method before collecting this order" },
+        { status: 409 }
+      );
+    }
 
     const now = new Date().toISOString();
 
@@ -67,7 +81,7 @@ export async function POST(
       return NextResponse.json({ success: true, closedAt: now, paymentMethod });
     }
 
-    const { data: closed } = await sb
+    const { data: closed, error: closeError } = await sb
       .from("table_sessions")
       .update({
         status: "closed",
@@ -76,8 +90,13 @@ export async function POST(
       })
       .eq("id", id)
       .eq("hotel_id", hotelId)
+      .eq("status", session.status)
       .select("*")
-      .single<TableSession>();
+      .maybeSingle<TableSession>();
+
+    if (closeError || !closed) {
+      return NextResponse.json({ error: "Order status changed before collection" }, { status: 409 });
+    }
 
     // Clear the table's current session pointer if attached to a table
     if (session.table_id) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import useSWR from "swr";
 import { useRealtimeRefresh } from "@/hooks/use-realtime-refresh";
 import { useOfflineMode } from "@/hooks/use-offline-mode";
@@ -12,7 +12,11 @@ import { Badge } from "@/components/ui/badge";
 import { formatINR, formatDateTime } from "@/lib/utils";
 import { Clock, RefreshCw, ChefHat, ScrollText, AlertCircle, User } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url, { cache: "no-store" }).then(res => res.json());
+const fetcher = async (url: string) => {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error("Failed to load live orders");
+  return res.json();
+};
 
 interface Session {
   id: string;
@@ -23,10 +27,12 @@ interface Session {
   subtotal: number;
   total: number;
   items: { id: string; name: string; quantity: number; price: number; addedAt: string }[];
-  table: { label: string };
+  table?: { label: string } | null;
   orderType?: string;
   customerName?: string | null;
   customerPhone?: string | null;
+  deliveryPartnerName?: string | null;
+  externalOrderId?: string | null;
   checkoutInitiatedAt?: string | null;
   paymentMethod?: string | null;
 }
@@ -42,17 +48,39 @@ export default function LiveOrdersPage() {
     revalidateOnFocus: true,
   });
 
-  // Realtime: call SWR mutate() instantly on any table_sessions change for this hotel.
+  const sessionsRef = useRef(sessions);
+  const pendingSessionIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
+  const handleRealtimeRefresh = useCallback((payload?: any) => {
+    if (payload?.table === "table_sessions" && payload.new?.id) {
+      pendingSessionIdsRef.current.add(payload.new.id);
+    }
+
+    if (payload?.table === "session_items") {
+      const record = payload.new || payload.old;
+      const isActive = record?.session_id && (
+        sessionsRef.current.some(session => session.id === record.session_id) ||
+        pendingSessionIdsRef.current.has(record.session_id)
+      );
+      if (!isActive) return;
+    }
+
+    mutate();
+  }, [mutate]);
+
   useRealtimeRefresh({
     table: "table_sessions",
     hotelId,
-    onRefresh: () => mutate(),
+    onRefresh: handleRealtimeRefresh,
     enabled: !!hotelId,
   });
 
   useRealtimeRefresh({
     table: "session_items",
-    onRefresh: () => mutate(),
+    onRefresh: handleRealtimeRefresh,
     enabled: !!hotelId,
   });
 
@@ -256,6 +284,14 @@ export default function LiveOrdersPage() {
                         )}
                       </div>
                     )}
+                    {session.externalOrderId && (
+                      <p className="mt-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Aggregator ID: <span className="text-slate-800 dark:text-slate-200">{session.externalOrderId}</span>
+                      </p>
+                    )}
+                    {session.deliveryPartnerName && (
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Rider: {session.deliveryPartnerName}</p>
+                    )}
                     <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 dark:text-slate-500 mt-2 uppercase tracking-widest bg-slate-50 dark:bg-white/5 px-2 py-0.5 rounded-md inline-flex">
                       <Clock size={11} />
                       {formatDateTime(session.startTime)}
@@ -306,7 +342,7 @@ export default function LiveOrdersPage() {
                   </div>
                 )}
 
-                {(!session.table && session.status !== "closed" && session.status !== "cancelled") && (
+                {(!session.table && !isPaymentPending && session.status !== "closed" && session.status !== "cancelled") && (
                   <div className={`mb-5 border rounded-2xl p-4 flex flex-col gap-3 text-center shadow-inner ${isReady ? 'bg-emerald-50 border-emerald-200/60' : 'bg-blue-50 border-blue-200/60'}`}>
                     <div className={`text-[11px] font-black uppercase tracking-widest flex items-center justify-center gap-1.5 ${isReady ? 'text-emerald-800' : 'text-blue-800'}`}>
                       <div className={`w-1.5 h-1.5 rounded-full animate-pulse ${isReady ? 'bg-emerald-500' : 'bg-blue-500'}`}></div>
@@ -346,12 +382,14 @@ export default function LiveOrdersPage() {
                             </button>
                           </div>
                         )}
-                        <button 
-                          onClick={() => handleMarkCollected(session.id, session.paymentMethod || undefined)}
-                          className="w-full font-black py-2.5 px-3 rounded-xl text-sm transition-all active:scale-95 shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/20"
-                        >
-                          Mark as Collected
-                        </button>
+                        {(session.paymentMethod || session.total <= 0) && (
+                          <button
+                            onClick={() => handleMarkCollected(session.id, session.paymentMethod || undefined)}
+                            className="w-full font-black py-2.5 px-3 rounded-xl text-sm transition-all active:scale-95 shadow-sm bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/20"
+                          >
+                            Mark as Collected
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

@@ -95,7 +95,7 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
     // Filter out global session_items events that belong to other hotels.
     // If the session isn't in our current KDS view, ignore the event entirely!
     if (payload && payload.table === "session_items") {
-      const record = payload.new;
+      const record = payload.new || payload.old;
       if (record && record.session_id) {
         if (prevOrderIdsRef.current && !prevOrderIdsRef.current.includes(record.session_id)) {
           return;

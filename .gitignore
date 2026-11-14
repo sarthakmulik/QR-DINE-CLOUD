@@ -57,3 +57,6 @@ firebase-adminsdk.json
 # scratch patch scripts
 /patch*.js
 /scratch-*.js
+
+# Graphify local knowledge graph
+/graphify-out/

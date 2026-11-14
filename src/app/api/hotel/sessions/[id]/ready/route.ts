@@ -16,11 +16,13 @@ export async function POST(
       .update({ status: "ready_for_pickup" })
       .eq("id", id)
       .eq("hotel_id", hotelId)
+      .is("table_id", null)
+      .eq("status", "open")
       .select("*")
-      .single();
+      .maybeSingle();
 
     if (error || !updated) {
-      return NextResponse.json({ error: "Failed to mark ready" }, { status: 400 });
+      return NextResponse.json({ error: "Only open standalone orders can be marked ready" }, { status: 409 });
     }
 
     return NextResponse.json({ success: true, session: updated });

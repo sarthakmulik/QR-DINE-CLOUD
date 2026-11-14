@@ -17,11 +17,23 @@ export async function GET(req: NextRequest) {
     const includeStandalone = searchParams.get("includeStandalone") === "true";
     const sb = createAdminClient();
 
-    const tablesRes = await sb
-      .from("restaurant_tables")
-      .select("*")
-      .eq("hotel_id", hotelId)
-      .order("table_number", { ascending: true });
+    const [tablesRes, standaloneRes] = await Promise.all([
+      sb
+        .from("restaurant_tables")
+        .select("*")
+        .eq("hotel_id", hotelId)
+        .order("table_number", { ascending: true }),
+      includeStandalone
+        ? sb
+          .from("table_sessions")
+          .select("*, session_items(*)")
+          .eq("hotel_id", hotelId)
+          .is("table_id", null)
+          .neq("status", "closed")
+          .neq("status", "cancelled")
+          .neq("status", "payment_pending")
+        : Promise.resolve({ data: [], error: null }),
+    ]);
 
     const tables = (tablesRes.data || []) as RestaurantTable[];
     const currentSessionIds = tables.map((t) => t.current_session_id).filter(Boolean);
@@ -84,22 +96,12 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // --- NEW: Fetch Standalone Multi-Channel Orders (Zomato/Swiggy/Takeaway) ---
     if (includeStandalone) {
-      const { data: standaloneSessionsData, error: standaloneError } = await sb
-        .from("table_sessions")
-        .select("*, session_items(*)")
-        .eq("hotel_id", hotelId)
-        .is("table_id", null)
-        .neq("status", "closed")
-        .neq("status", "cancelled")
-        .neq("status", "payment_pending"); // Don't show inactive ghost orders
-
-      if (standaloneError) {
-        console.error("Standalone sessions fetch error:", standaloneError);
+      if (standaloneRes.error) {
+        console.error("Standalone sessions fetch error:", standaloneRes.error);
       }
 
-      const standaloneSessions = (standaloneSessionsData || []) as (TableSession & { session_items?: SessionItem[] })[];
+      const standaloneSessions = (standaloneRes.data || []) as (TableSession & { session_items?: SessionItem[] })[];
       
       standaloneSessions.forEach(session => {
         const mapped = mapTableSession(session, session.session_items || []);
