@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function GET() {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     const sb = createAdminClient();
 
     // Plan check from cached session — no extra DB query needed
@@ -21,6 +21,6 @@ export async function GET() {
     if (error) throw error;
     return NextResponse.json(feedback);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: err.message || "Unauthorized" }, { status: getAuthErrorStatus(err, 401) });
   }
 }

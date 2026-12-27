@@ -1,6 +1,6 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function GET(
@@ -8,7 +8,7 @@ export async function GET(
   props: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     if (hotelPlan === "basic") {
       return NextResponse.json({ error: "Feature locked under Basic plan." }, { status: 403 });
     }
@@ -103,6 +103,6 @@ export async function GET(
     });
 
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Server error" }, { status: 500 });
+    return NextResponse.json({ error: err.message || "Server error" }, { status: getAuthErrorStatus(err) });
   }
 }

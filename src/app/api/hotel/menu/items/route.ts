@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAudit } from "@/lib/audit";
 import { mapMenuItem } from "@/lib/types";
@@ -7,7 +7,7 @@ import type { MenuItem } from "@/lib/types";
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId, user } = await requireHotelAccess();
+    const { hotelId, user } = await requireHotelOwner();
     const body = await req.json();
 
     // Section 3: Server-side input validation
@@ -88,7 +88,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(mapMenuItem(item!));
   } catch (e) {
-    if (e instanceof Error && e.message !== "Unauthorized") {
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: (e as Error).message }, { status: getAuthErrorStatus(e) });
+    }
+    if (e instanceof Error) {
       return NextResponse.json({ error: e.message }, { status: 400 });
     }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

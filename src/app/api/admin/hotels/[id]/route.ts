@@ -55,6 +55,26 @@ export async function DELETE(
     const { id } = await params;
     const sb = createAdminClient();
 
+    // Check payment records BEFORE deleting any auth users, since payment_attempts uses ON DELETE RESTRICT
+    const { data: existingPaymentRecord, error: paymentCheckErr } = await sb
+      .from("payment_attempts")
+      .select("id")
+      .eq("hotel_id", id)
+      .limit(1)
+      .maybeSingle();
+
+    if (paymentCheckErr) throw paymentCheckErr;
+
+    if (existingPaymentRecord) {
+      return NextResponse.json(
+        {
+          error:
+            "Cannot delete this hotel because it has recorded online payment attempts. Pause or suspend the hotel instead.",
+        },
+        { status: 409 }
+      );
+    }
+
     const { data: profiles } = await sb
       .from("profiles")
       .select("id")
@@ -67,7 +87,18 @@ export async function DELETE(
     }
 
     const { error } = await sb.from("hotels").delete().eq("id", id);
-    if (error) throw error;
+    if (error) {
+      if (error.code === "23503") {
+        return NextResponse.json(
+          {
+            error:
+              "Cannot delete this hotel because payment records exist for it. Pause or suspend the hotel instead.",
+          },
+          { status: 409 }
+        );
+      }
+      throw error;
+    }
 
     await logAudit({
       hotelId: null, // Hotel is deleted, log globally
@@ -79,7 +110,11 @@ export async function DELETE(
     });
 
     return NextResponse.json({ success: true });
-  } catch {
-    return NextResponse.json({ error: "Failed to delete" }, { status: 500 });
+  } catch (err: any) {
+    const isAuth = err?.message === "Unauthorized";
+    return NextResponse.json(
+      { error: err?.message || "Failed to delete" },
+      { status: isAuth ? 401 : 500 }
+    );
   }
 }

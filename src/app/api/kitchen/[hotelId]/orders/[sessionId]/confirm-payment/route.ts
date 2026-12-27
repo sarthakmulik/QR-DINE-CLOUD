@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import crypto from "crypto";
+import { verifyKitchenToken } from "@/lib/staff-tokens";
 import { revalidateTag } from "next/cache";
 
 export async function POST(
@@ -28,14 +28,8 @@ export async function POST(
       return NextResponse.json({ error: "Kitchen PIN is not configured" }, { status: 400 });
     }
 
-    const salt = process.env.SUPABASE_SERVICE_ROLE_KEY || "fallback_salt";
-    const expectedToken = crypto
-      .createHash("sha256")
-      .update(`${hotel.kitchen_pin}-${hotelId}-${salt}`)
-      .digest("hex");
-
-    if (token !== expectedToken) {
-      return NextResponse.json({ error: "Forbidden: Invalid token" }, { status: 403 });
+    if (!verifyKitchenToken(token, hotelId, hotel.kitchen_pin)) {
+      return NextResponse.json({ error: "Forbidden: Invalid or expired token" }, { status: 403 });
     }
 
     // Verify session

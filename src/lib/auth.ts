@@ -3,20 +3,8 @@ import type { AuthUser } from "@/lib/types";
 import { findProfileForUser } from "@/lib/profile";
 import { cookies, headers } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { verifyStaffToken } from "@/lib/staff-tokens";
 import { cache } from "react";
-import crypto from "crypto";
-
-function verifyStaffToken(signedToken: string | undefined): string | null {
-  if (!signedToken || !signedToken.includes("|")) return null;
-  const parts = signedToken.split("|");
-  if (parts.length < 3) return null;
-  const [staffId, timestamp, signature] = parts;
-  const tokenPayload = `${staffId}|${timestamp}`;
-  const salt = process.env.SUPABASE_SERVICE_ROLE_KEY || "fallback_salt";
-  const expectedSignature = crypto.createHmac("sha256", salt).update(tokenPayload).digest("hex");
-  if (signature === expectedSignature) return staffId;
-  return null;
-}
 
 export const SUPER_ADMIN_EMAIL = "sarthakmulik16@gmail.com";
 
@@ -200,4 +188,43 @@ export async function requireHotelAccess(hotelId?: string) {
   }
 
   return { user, hotelId: targetHotelId, hotelPlan: user.hotelPlan || "basic" };
+}
+
+export async function requireHotelOwner(hotelId?: string) {
+  const user = await getAuthUser();
+  if (!user) throw new Error("Unauthorized");
+
+  if (user.role === "superadmin") {
+    throw new Error("Super admin cannot access hotel panel");
+  }
+
+  if (user.role !== "hotel_owner") {
+    throw new Error("Forbidden");
+  }
+
+  const targetHotelId = hotelId || user.hotelId;
+  if (!targetHotelId || user.hotelId !== targetHotelId) {
+    throw new Error("Forbidden");
+  }
+
+  return { user, hotelId: targetHotelId, hotelPlan: user.hotelPlan || "basic" };
+}
+
+export function isAuthError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.message === "Unauthorized" ||
+    err.message === "Forbidden" ||
+    err.message === "Super admin cannot access hotel panel"
+  );
+}
+
+export function getAuthErrorStatus(err: unknown, fallback = 500): number {
+  if (err instanceof Error) {
+    if (err.message === "Unauthorized") return 401;
+    if (err.message === "Forbidden" || err.message === "Super admin cannot access hotel panel") {
+      return 403;
+    }
+  }
+  return fallback;
 }

@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { consumeRateLimit } from "@/lib/rate-limit";
+
+const FEEDBACK_SESSION_MAX = 2;
+const FEEDBACK_SESSION_WINDOW_MS = 24 * 60 * 60 * 1000;
+const FEEDBACK_IP_MAX = 40; // shared restaurant Wi-Fi IP headroom
+const FEEDBACK_IP_WINDOW_MS = 15 * 60 * 1000;
 
 export async function POST(
   req: NextRequest,
@@ -42,13 +48,38 @@ export async function POST(
       .select("id")
       .eq("id", sessionId)
       .eq("hotel_id", hotelId)
-      .single();
+      .maybeSingle();
 
     if (!session) {
       return NextResponse.json({ error: "Invalid table session." }, { status: 404 });
     }
 
-    // 3. Insert feedback
+    // 3. Atomic DB-backed rate limits: tight per session, generous per shared Wi-Fi IP
+    const ip =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "127.0.0.1";
+
+    const [sessLimit, ipLimit] = await Promise.all([
+      consumeRateLimit(`feedback:sess:${hotelId}:${sessionId}`, FEEDBACK_SESSION_MAX, FEEDBACK_SESSION_WINDOW_MS, sb),
+      consumeRateLimit(`feedback:ip:${hotelId}:${ip}`, FEEDBACK_IP_MAX, FEEDBACK_IP_WINDOW_MS, sb),
+    ]);
+
+    if (!sessLimit.allowed) {
+      return NextResponse.json(
+        { error: "Feedback has already been submitted for this order." },
+        { status: 429, headers: { "Retry-After": String(sessLimit.lockTimeLeft) } }
+      );
+    }
+
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many feedback submissions from this network. Please try again later." },
+        { status: 429, headers: { "Retry-After": String(ipLimit.lockTimeLeft) } }
+      );
+    }
+
+    // 4. Insert feedback
     const { data: feedback, error } = await sb
       .from("feedback")
       .insert({

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { removeItemFromSession } from "@/lib/session-service";
 
 export async function DELETE(
@@ -7,7 +7,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string; itemId: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id, itemId } = await params;
 
     const updated = await removeItemFromSession(id, itemId, hotelId);
@@ -16,7 +16,7 @@ export async function DELETE(
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to remove item" },
-      { status: 400 }
+      { status: getAuthErrorStatus(e, 400) }
     );
   }
 }

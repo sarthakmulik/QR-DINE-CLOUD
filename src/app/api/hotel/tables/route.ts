@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import QRCode from "qrcode";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getDineUrl } from "@/lib/utils";
 import { getTableSignature } from "@/lib/crypto";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { searchParams } = new URL(req.url);
     const includeStandalone = searchParams.get("includeStandalone") === "true";
     const sb = createAdminClient();
@@ -122,14 +122,17 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json(enriched);
-  } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: isAuthError(err) ? (err as Error).message : "Unauthorized" },
+      { status: getAuthErrorStatus(err, 401) }
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     const body = await req.json();
     const tableNumber = parseInt(body.tableNumber);
     const label = body.label || `Table ${tableNumber}`;
@@ -195,6 +198,9 @@ export async function POST(req: NextRequest) {
       dineUrl,
     });
   } catch (e) {
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: (e as Error).message }, { status: getAuthErrorStatus(e) });
+    }
     console.error(e);
     return NextResponse.json({ error: "Failed to create table" }, { status: 400 });
   }

@@ -1,114 +1,51 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase/admin";
-import crypto from "crypto";
-import { markAsPaid } from "@/lib/session-service";
-import type { Hotel } from "@/lib/types";
+import {
+  verifyCheckoutRazorpayPayment,
+  verifyPhonePeStatusForSession,
+} from "@/lib/payment-verification";
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ hotelId: string; tableNumber: string }> }
 ) {
   try {
-    const { hotelId, tableNumber } = await params;
+    const { hotelId, tableNumber: tableNumStr } = await params;
+    const tableNumber = parseInt(tableNumStr, 10);
+    if (isNaN(tableNumber)) {
+      return NextResponse.json({ error: "Invalid table number" }, { status: 400 });
+    }
+
     const body = await req.json();
-    const sessionId = body.sessionId;
-    
-    if (!sessionId) {
+    const sessionId = body?.sessionId;
+    if (!sessionId || typeof sessionId !== "string") {
       return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
     }
 
-    const sb = createAdminClient();
-
-    const { data: hotel } = await sb
-      .from("hotels")
-      .select("payment_settings")
-      .eq("id", hotelId)
-      .single<Hotel>();
-
-    if (!hotel || !hotel.payment_settings) {
-      return NextResponse.json({ error: "Gateway not configured" }, { status: 400 });
-    }
-
-    const { active_pg, razorpay, phonepe } = hotel.payment_settings;
-
-    // --- RAZORPAY VERIFICATION ---
-    if (active_pg === "razorpay" && razorpay && body.gateway === "razorpay") {
-      const { razorpay_payment_id, razorpay_order_id, razorpay_signature } = body;
-      
-      const generated_signature = crypto
-        .createHmac("sha256", razorpay.key_secret)
-        .update(razorpay_order_id + "|" + razorpay_payment_id)
-        .digest("hex");
-
-      if (generated_signature !== razorpay_signature) {
-        return NextResponse.json({ error: "Invalid payment signature" }, { status: 400 });
+    if (body.gateway === "razorpay") {
+      const result = await verifyCheckoutRazorpayPayment({
+        hotelId,
+        sessionId,
+        expectedTableNumber: tableNumber,
+        razorpay_payment_id: body.razorpay_payment_id,
+        razorpay_order_id: body.razorpay_order_id,
+        razorpay_signature: body.razorpay_signature,
+      });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: result.status });
       }
-
-      // Fetch the session to get the actual payment_method (UPI or Card)
-      // so we don't accidentally overwrite a Card payment as UPI
-      const { data: session } = await sb
-        .from("table_sessions")
-        .select("*")
-        .eq("id", sessionId)
-        .single();
-
-      if (!session) {
-        return NextResponse.json({ error: "Session not found" }, { status: 404 });
-      }
-
-      // Mark session as paid
-      await markAsPaid(sessionId, session.payment_method ?? "UPI", session);
-
-      // Record payment reference
-      await sb.from("table_sessions").update({ 
-        payment_reference: razorpay_payment_id
-      }).eq("id", sessionId);
-
       return NextResponse.json({ success: true });
     }
 
-    // --- PHONEPE VERIFICATION ---
-    if (active_pg === "phonepe" && phonepe && body.gateway === "phonepe") {
-      const { merchant_id, salt_key, salt_index, env } = phonepe;
-      
-      // We need the transaction ID from the session to check its status
-      const { data: session } = await sb
-        .from("table_sessions")
-        .select("*")
-        .eq("id", sessionId)
-        .single();
-        
-      if (!session || !session.payment_reference) {
-        return NextResponse.json({ error: "Transaction not found" }, { status: 400 });
-      }
-
-      const transactionId = session.payment_reference;
-      
-      const stringToHash = `/pg/v1/status/${merchant_id}/${transactionId}${salt_key}`;
-      const sha256 = crypto.createHash("sha256").update(stringToHash).digest("hex");
-      const xVerify = `${sha256}###${salt_index}`;
-
-      const apiUrl = env === "PROD" 
-        ? `https://api.phonepe.com/apis/hermes/pg/v1/status/${merchant_id}/${transactionId}`
-        : `https://api-preprod.phonepe.com/apis/pg-sandbox/pg/v1/status/${merchant_id}/${transactionId}`;
-
-      const phonePeRes = await fetch(apiUrl, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "X-VERIFY": xVerify,
-          "X-MERCHANT-ID": merchant_id
-        }
+    if (body.gateway === "phonepe") {
+      const result = await verifyPhonePeStatusForSession({
+        hotelId,
+        sessionId,
+        expectedTableNumber: tableNumber,
       });
-
-      const phonePeData = await phonePeRes.json();
-
-      if (phonePeData.success && phonePeData.code === "PAYMENT_SUCCESS") {
-        await markAsPaid(sessionId, session.payment_method ?? "UPI", session);
-        return NextResponse.json({ success: true });
-      } else {
-        return NextResponse.json({ error: phonePeData.message || "Payment not successful" }, { status: 400 });
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: result.status });
       }
+      return NextResponse.json({ success: true });
     }
 
     return NextResponse.json({ error: "Invalid payment verification request" }, { status: 400 });

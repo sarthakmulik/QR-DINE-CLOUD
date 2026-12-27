@@ -48,8 +48,8 @@ export default function SettingsPage() {
     welcomeAnimationPreset: "elegant",
     paymentSettings: {
       active_pg: "none",
-      razorpay: { key_id: "", key_secret: "" },
-      phonepe: { merchant_id: "", salt_key: "", salt_index: "", env: "TEST" }
+      razorpay: { key_id: "", key_secret: "", key_secret_set: false },
+      phonepe: { merchant_id: "", salt_key: "", salt_key_set: false, salt_index: "", env: "TEST" }
     }
   });
   const [saved, setSaved] = useState(false);
@@ -62,6 +62,13 @@ export default function SettingsPage() {
   const [authPassword, setAuthPassword] = useState("");
   const [verifyingPaymentAuth, setVerifyingPaymentAuth] = useState(false);
   const [paymentAuthError, setPaymentAuthError] = useState("");
+  const [kitchenLockout, setKitchenLockout] = useState<{
+    locked: boolean;
+    dailyFailures: number;
+    dailyCap: number;
+    lockedIpCount: number;
+  } | null>(null);
+  const [clearingLockout, setClearingLockout] = useState(false);
 
   async function handleLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -260,20 +267,30 @@ export default function SettingsPage() {
       })
       .catch(console.error);
 
+    fetch("/api/hotel/kitchen-lockout")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((kl) => {
+        if (kl) setKitchenLockout(kl);
+      })
+      .catch(console.error);
+
     fetch("/api/hotel/payment-settings")
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((ps) => {
+        if (!ps) return;
         setForm((prev: any) => ({
           ...prev,
           paymentSettings: {
             active_pg: ps?.active_pg || "none",
             razorpay: {
               key_id: ps?.razorpay?.key_id || "",
-              key_secret: ps?.razorpay?.key_secret || "",
+              key_secret: "",
+              key_secret_set: Boolean(ps?.razorpay?.key_secret_set),
             },
             phonepe: {
               merchant_id: ps?.phonepe?.merchant_id || "",
-              salt_key: ps?.phonepe?.salt_key || "",
+              salt_key: "",
+              salt_key_set: Boolean(ps?.phonepe?.salt_key_set),
               salt_index: ps?.phonepe?.salt_index || "",
               env: ps?.phonepe?.env || "TEST",
             }
@@ -300,10 +317,28 @@ export default function SettingsPage() {
         return;
       }
       
+      const paymentPayload = {
+        active_pg: form.paymentSettings.active_pg,
+        razorpay: {
+          key_id: form.paymentSettings.razorpay?.key_id || "",
+          ...(form.paymentSettings.razorpay?.key_secret?.trim()
+            ? { key_secret: form.paymentSettings.razorpay.key_secret.trim() }
+            : {}),
+        },
+        phonepe: {
+          merchant_id: form.paymentSettings.phonepe?.merchant_id || "",
+          salt_index: form.paymentSettings.phonepe?.salt_index || "",
+          env: form.paymentSettings.phonepe?.env || "TEST",
+          ...(form.paymentSettings.phonepe?.salt_key?.trim()
+            ? { salt_key: form.paymentSettings.phonepe.salt_key.trim() }
+            : {}),
+        },
+      };
+
       const psRes = await fetch("/api/hotel/payment-settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form.paymentSettings),
+        body: JSON.stringify(paymentPayload),
       });
       
       if (!psRes.ok) {
@@ -311,7 +346,32 @@ export default function SettingsPage() {
         return;
       }
 
-      setForm((prev: any) => ({ ...prev, password: "" }));
+      const psData = await psRes.json().catch(() => null);
+      const updatedPs = psData?.payment_settings;
+
+      setForm((prev: any) => ({
+        ...prev,
+        password: "",
+        ...(updatedPs
+          ? {
+              paymentSettings: {
+                active_pg: updatedPs.active_pg || "none",
+                razorpay: {
+                  key_id: updatedPs.razorpay?.key_id || "",
+                  key_secret: "",
+                  key_secret_set: Boolean(updatedPs.razorpay?.key_secret_set),
+                },
+                phonepe: {
+                  merchant_id: updatedPs.phonepe?.merchant_id || "",
+                  salt_key: "",
+                  salt_key_set: Boolean(updatedPs.phonepe?.salt_key_set),
+                  salt_index: updatedPs.phonepe?.salt_index || "",
+                  env: updatedPs.phonepe?.env || "TEST",
+                },
+              },
+            }
+          : {}),
+      }));
       setSaved(true);
       const updatedProfile = {
         name: form.name,
@@ -462,20 +522,52 @@ export default function SettingsPage() {
               <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
             <div>
               <label className="block text-sm font-medium mb-1">
-                Kitchen KDS PIN (4 digits)
+                Kitchen KDS PIN (6 digits)
               </label>
               <input
                 type="text"
-                pattern="[0-9]{4}"
-                maxLength={4}
+                pattern="[0-9]{6}"
+                maxLength={6}
                 value={form.kitchenPin}
                 onChange={(e) => setForm({ ...form, kitchenPin: e.target.value.replace(/\D/g, "") })}
                 className="w-full border rounded-lg px-3 py-2"
-                placeholder="e.g. 1234"
+                placeholder="e.g. 123456"
               />
-              <p className="text-xs text-gray-500 dark:text-zinc-400 dark:text-zinc-500 mt-1">
-                4-digit numeric code required to log into the kitchen KDS screen.
+              <p className="text-xs text-gray-500 dark:text-zinc-400 mt-1">
+                6-digit numeric code required to log into the kitchen KDS screen.
               </p>
+              {form.kitchenPin.length === 4 && (
+                <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                  You are still using a legacy 4-digit Kitchen PIN. It continues to work, but please update it to 6 digits for stronger security.
+                </div>
+              )}
+              {kitchenLockout && (kitchenLockout.locked || kitchenLockout.dailyFailures > 0) && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+                  <span>
+                    {kitchenLockout.locked
+                      ? `Kitchen login is temporarily locked (${kitchenLockout.dailyFailures}/${kitchenLockout.dailyCap} daily failed attempts, ${kitchenLockout.lockedIpCount} locked IP(s)).`
+                      : `Kitchen failed PIN attempts today: ${kitchenLockout.dailyFailures}/${kitchenLockout.dailyCap}.`}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={clearingLockout}
+                    onClick={async () => {
+                      setClearingLockout(true);
+                      try {
+                        const res = await fetch("/api/hotel/kitchen-lockout", { method: "POST" });
+                        if (res.ok) {
+                          setKitchenLockout({ locked: false, dailyFailures: 0, dailyCap: 100, lockedIpCount: 0 });
+                        }
+                      } finally {
+                        setClearingLockout(false);
+                      }
+                    }}
+                    className="rounded-md bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    {clearingLockout ? "Unlocking..." : "Clear Kitchen Lockout"}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex items-start gap-3 bg-amber-50/40 border border-amber-200/50 rounded-2xl p-3 sm:p-4">
@@ -673,7 +765,14 @@ export default function SettingsPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1">Razorpay Key Secret</label>
+                    <label className="block text-sm font-medium mb-1">
+                      Razorpay Key Secret
+                      {form.paymentSettings.razorpay?.key_secret_set && (
+                        <span className="ml-2 text-xs font-normal text-emerald-600 dark:text-emerald-400">
+                          (Configured — leave blank to keep existing)
+                        </span>
+                      )}
+                    </label>
                     <input
                       type="password"
                       value={form.paymentSettings.razorpay?.key_secret || ""}
@@ -685,7 +784,7 @@ export default function SettingsPage() {
                         }
                       })}
                       className="w-full border border-slate-200 dark:border-zinc-800 rounded-lg px-3 py-2 bg-white dark:bg-zinc-900"
-                      placeholder="••••••••••••••••"
+                      placeholder={form.paymentSettings.razorpay?.key_secret_set ? "•••••••••••••••• (leave blank to keep)" : "Enter Razorpay Key Secret"}
                     />
                   </div>
                 </div>
@@ -745,7 +844,14 @@ export default function SettingsPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium mb-1">Salt Key</label>
+                    <label className="block text-sm font-medium mb-1">
+                      Salt Key
+                      {form.paymentSettings.phonepe?.salt_key_set && (
+                        <span className="ml-2 text-xs font-normal text-emerald-600 dark:text-emerald-400">
+                          (Configured — leave blank to keep existing)
+                        </span>
+                      )}
+                    </label>
                     <input
                       type="password"
                       value={form.paymentSettings.phonepe?.salt_key || ""}
@@ -757,7 +863,7 @@ export default function SettingsPage() {
                         }
                       })}
                       className="w-full border border-slate-200 dark:border-zinc-800 rounded-lg px-3 py-2 bg-white dark:bg-zinc-900"
-                      placeholder="••••••••••••••••"
+                      placeholder={form.paymentSettings.phonepe?.salt_key_set ? "•••••••••••••••• (leave blank to keep)" : "Enter PhonePe Salt Key"}
                     />
                   </div>
                 </div>

@@ -1,11 +1,11 @@
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function GET() {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const sb = createAdminClient();
 
     const startOfToday = new Date();
@@ -45,6 +45,9 @@ export async function GET() {
 
     return NextResponse.json({ activeSessions: activeSessionsCount, todayRevenue, todayOrders: todayOrdersCount, avgRating, hourlyDistribution });
   } catch (err) {
+    if (isAuthError(err)) {
+      return NextResponse.json({ error: (err as Error).message }, { status: getAuthErrorStatus(err) });
+    }
     console.error("Error in overview stats API:", err);
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

@@ -1,6 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import QuickServiceClient from "./QuickServiceClient";
-import { mapHotel } from "@/lib/types";
+import { mapPublicHotel } from "@/lib/types";
 import type { Hotel } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,7 @@ export default async function QuickServicePageServer({
     .maybeSingle();
 
   const rawHotel = res.data as Hotel | null;
-  const hotel = rawHotel ? mapHotel(rawHotel) : null;
+  const hotel = rawHotel ? mapPublicHotel(rawHotel) : null;
 
   return (
     <QuickServiceClient

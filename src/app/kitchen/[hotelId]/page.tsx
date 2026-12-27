@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef, use, useCallback } from "react";
-import { useRealtimeRefresh } from "@/hooks/use-realtime-refresh";
-import { Play, RotateCcw, LayoutGrid, Clock, AlertTriangle, CheckCircle, Zap, Banknote, XCircle, Maximize, Minimize } from "lucide-react";
+import { Play, RotateCcw, LayoutGrid, Clock, AlertTriangle, CheckCircle, Zap, Banknote, XCircle, Maximize, Minimize, Volume2, VolumeX } from "lucide-react";
 
 interface SessionItem {
   id: string;
@@ -23,16 +22,35 @@ interface TableSession {
   items: SessionItem[];
 }
 
+function buildOrderAnnouncement(session: TableSession) {
+  const isStandalone = !session.tableNumber || session.tableNumber === 0 || session.tableNumber >= 900000;
+  const channel = (session.orderType || "direct").replace(/_/g, " ");
+  const destination = isStandalone ? `${channel}. ` : `Table ${session.tableNumber}. `;
+  const orderNumber = session.orderNumber || session.id.slice(-4).toUpperCase();
+  const itemPhrases = session.items
+    .filter((item) => item.quantity > 0)
+    .slice(0, 6)
+    .map((item) => `${item.quantity} ${item.name}`);
+  const remainingItems = session.items.length - itemPhrases.length;
+  const itemsText = itemPhrases.length > 0
+    ? `${itemPhrases.join(", ")}${remainingItems > 0 ? `, and ${remainingItems} more items` : ""}.`
+    : "Check the kitchen screen for order details.";
+
+  return `New order. ${destination}Order number ${orderNumber}. ${itemsText}`;
+}
+
 export default function KitchenPage({ params }: { params: Promise<{ hotelId: string }> }) {
   const { hotelId } = use(params);
 
   // Authentication & Configuration State
   const [hotelName, setHotelName] = useState("");
   const [kitchenPin, setKitchenPin] = useState<string | null>(null);
+  const [pinLength, setPinLength] = useState<number>(6);
   const [hotelPlan, setHotelPlan] = useState<string>("basic");
   const [pinEntered, setPinEntered] = useState(false);
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState(false);
+  const [pinErrorMsg, setPinErrorMsg] = useState("");
   const [loading, setLoading] = useState(true);
 
   // KDS Operational State
@@ -44,9 +62,61 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
   const [viewMode, setViewMode] = useState<"grid" | "timeline">("grid");
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const voiceEnabledRef = useRef(false);
+  const speechQueueRef = useRef<TableSession[]>([]);
+  const speechActiveRef = useRef(false);
 
-  // Ref to track loaded order IDs for new order alert beep
+  // Ref to track loaded order IDs for realtime filtering
   const prevOrderIdsRef = useRef<string[] | null>(null);
+  const announcedOrderIdsRef = useRef<Set<string> | null>(null);
+
+  const drainSpeechQueue = useCallback(async () => {
+    if (speechActiveRef.current) return;
+    speechActiveRef.current = true;
+
+    try {
+      while (voiceEnabledRef.current && speechQueueRef.current.length > 0) {
+        const session = speechQueueRef.current.shift()!;
+        await new Promise<void>((resolve) => {
+          const utterance = new SpeechSynthesisUtterance(buildOrderAnnouncement(session));
+          utterance.lang = "en-IN";
+          utterance.rate = 0.92;
+          utterance.pitch = 1;
+          utterance.volume = 1;
+          utterance.onend = () => resolve();
+          utterance.onerror = () => resolve();
+
+          try {
+            window.speechSynthesis.resume();
+            window.speechSynthesis.speak(utterance);
+          } catch {
+            resolve();
+          }
+        });
+      }
+    } finally {
+      speechActiveRef.current = false;
+    }
+  }, []);
+
+  const queueOrderAnnouncements = useCallback((orders: TableSession[]) => {
+    if (!voiceEnabledRef.current || orders.length === 0) return;
+    speechQueueRef.current.push(...orders);
+    void drainSpeechQueue();
+  }, [drainSpeechQueue]);
+
+  useEffect(() => {
+    const supported = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+    setVoiceSupported(supported);
+
+    return () => {
+      voiceEnabledRef.current = false;
+      speechQueueRef.current = [];
+      if (supported) window.speechSynthesis.cancel();
+    };
+  }, []);
 
   // 1. Fetch initial hotel configuration
   useEffect(() => {
@@ -58,6 +128,7 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
       .then((data) => {
         setHotelName(data.name);
         setKitchenPin(data.hasPin ? "configured" : null);
+        setPinLength(data.pinLength === 4 ? 4 : 6);
         setHotelPlan(data.plan || "basic");
         
         // Auto-login if token exists
@@ -74,141 +145,132 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
       });
   }, [hotelId]);
 
-  // Coalescing refs to prevent duplicate parallel fetches
-  const activeFetchRef = useRef<Promise<void> | null>(null);
-  const pendingFetchRef = useRef<boolean>(false);
+  // Single-flight ref to prevent overlapping poll requests
+  const activeFetchRef = useRef<Promise<boolean> | null>(null);
+  const errorStreakRef = useRef<number>(0);
 
-  // 2. Fetch orders — extracted to useCallback so Realtime hook can call it too.
-  const fetchOrders = useCallback((payload?: any) => {
-    if (!pinEntered || hotelPlan.toLowerCase() === "basic") return;
-    
-    // RACE CONDITION FIX:
-    // When a completely new order is placed, `table_sessions` is inserted first, then `session_items`.
-    // The Realtime events arrive milliseconds apart. If we don't optimistically track the new session ID
-    // instantly, the subsequent `session_items` event will be dropped because our API fetch hasn't finished yet!
-    if (payload && payload.table === "table_sessions" && payload.new?.id) {
-      if (prevOrderIdsRef.current !== null && !prevOrderIdsRef.current.includes(payload.new.id)) {
-        prevOrderIdsRef.current.push(payload.new.id);
-      }
-    }
-
-    // Filter out global session_items events that belong to other hotels.
-    // If the session isn't in our current KDS view, ignore the event entirely!
-    if (payload && payload.table === "session_items") {
-      const record = payload.new || payload.old;
-      if (record && record.session_id) {
-        if (prevOrderIdsRef.current && !prevOrderIdsRef.current.includes(record.session_id)) {
-          return;
-        }
-      }
-    }
+  // 2. Fetch orders — authenticated via x-kitchen-token
+  const fetchOrders = useCallback((): Promise<boolean> => {
+    if (!pinEntered || hotelPlan.toLowerCase() === "basic") return Promise.resolve(true);
 
     if (activeFetchRef.current) {
-      pendingFetchRef.current = true;
-      return;
+      return activeFetchRef.current;
     }
 
-    const doFetch = async () => {
-      do {
-        pendingFetchRef.current = false;
-        try {
-          const token = sessionStorage.getItem(`kitchen_token_${hotelId}`) || "";
-          const res = await fetch(`/api/kitchen/${hotelId}/orders?t=${Date.now()}`, {
-            cache: "no-store",
-            headers: { "x-kitchen-token": token },
-          });
-          
-          if (res.status === 401 || res.status === 403) {
-            setPinEntered(false);
-            sessionStorage.removeItem(`kitchen_token_${hotelId}`);
-            throw new Error("KDS session expired");
-          }
-          
-          const data: TableSession[] = await res.json();
-          
-          // Initialize item statuses if not set yet
-          setItemStatus((prev) => {
-            const next = { ...prev };
-            data.forEach((session) => {
-              session.items.forEach((item) => {
-                const serverStatus = item.status || "preparing";
-                const localStatus = next[item.id];
+    const doFetch = async (): Promise<boolean> => {
+      try {
+        const token = sessionStorage.getItem(`kitchen_token_${hotelId}`) || "";
+        const res = await fetch(`/api/kitchen/${hotelId}/orders?t=${Date.now()}`, {
+          cache: "no-store",
+          headers: { "x-kitchen-token": token },
+        });
 
-                if (!localStatus) {
-                  next[item.id] = serverStatus;
-                } else {
-                  if (serverStatus === "served") {
-                    next[item.id] = "served";
-                  } else if (serverStatus === "ready" && localStatus === "preparing") {
-                    next[item.id] = "ready";
-                  }
-                }
-              });
-            });
-            return next;
-          });
-
-          // Play alert beep on new incoming orders
-          if (prevOrderIdsRef.current !== null) {
-            const currentIds = data.map((s) => s.id);
-            const hasNewOrder = currentIds.some((id) => !prevOrderIdsRef.current!.includes(id));
-            if (hasNewOrder) {
-              playBeep();
-            }
-            prevOrderIdsRef.current = currentIds;
-          } else {
-            prevOrderIdsRef.current = data.map((s) => s.id);
-          }
-
-          setSessions(data);
-        } catch (err: any) {
-          console.error("Error loading KDS orders:", err);
+        if (res.status === 401 || res.status === 403) {
+          setPinEntered(false);
+          sessionStorage.removeItem(`kitchen_token_${hotelId}`);
+          throw new Error("KDS session expired");
         }
-      } while (pendingFetchRef.current);
-    };
 
-    activeFetchRef.current = doFetch().finally(() => {
-      activeFetchRef.current = null;
-    });
-  }, [hotelId, pinEntered, hotelPlan]);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
 
-  // Instantly refresh orders when the tablet screen wakes up or tab regains focus.
-  // This bypasses the 15-second WebSocket reconnect delay.
-  useEffect(() => {
-    const handleFocus = () => {
-      if (document.visibilityState === "visible") {
-        fetchOrders();
+        const data: TableSession[] = await res.json();
+
+        // Initialize item statuses if not set yet
+        setItemStatus((prev) => {
+          const next = { ...prev };
+          data.forEach((session) => {
+            session.items.forEach((item) => {
+              const serverStatus = item.status || "preparing";
+              const localStatus = next[item.id];
+
+              if (!localStatus) {
+                next[item.id] = serverStatus;
+              } else {
+                if (serverStatus === "served") {
+                  next[item.id] = "served";
+                } else if (serverStatus === "ready" && localStatus === "preparing") {
+                  next[item.id] = "ready";
+                }
+              }
+            });
+          });
+          return next;
+        });
+
+        // Play alert beep on new incoming orders
+        if (prevOrderIdsRef.current !== null) {
+          const currentIds = data.map((s) => s.id);
+          const hasNewOrder = currentIds.some((id) => !prevOrderIdsRef.current!.includes(id));
+          if (hasNewOrder) {
+            playBeep();
+          }
+          prevOrderIdsRef.current = currentIds;
+        } else {
+          prevOrderIdsRef.current = data.map((s) => s.id);
+        }
+
+        setSessions(data);
+        errorStreakRef.current = 0;
+        return true;
+      } catch (err: any) {
+        errorStreakRef.current = Math.min(errorStreakRef.current + 1, 4);
+        console.error("Error loading KDS orders:", err);
+        return false;
       }
     };
-    window.addEventListener("focus", handleFocus);
-    document.addEventListener("visibilitychange", handleFocus);
-    return () => {
-      window.removeEventListener("focus", handleFocus);
-      document.removeEventListener("visibilitychange", handleFocus);
-    };
-  }, [fetchOrders]);
 
-  // Realtime: instantly refresh KDS when any session_items or table_sessions change.
-  // session_items has no hotel_id column so we subscribe without a row-level filter —
-  // the kitchen API route handles hotel-scoped auth. table_sessions uses hotel_id filter.
-  useRealtimeRefresh({
-    table: "session_items",
-    onRefresh: fetchOrders,
-    enabled: pinEntered && hotelPlan.toLowerCase() !== "basic",
-  });
-  useRealtimeRefresh({
-    table: "table_sessions",
-    hotelId,
-    onRefresh: fetchOrders,
-    enabled: pinEntered && hotelPlan.toLowerCase() !== "basic",
-  });
+    const p = doFetch().finally(() => {
+      activeFetchRef.current = null;
+    });
+    activeFetchRef.current = p;
+    return p;
+  }, [hotelId, pinEntered, hotelPlan]);
 
+  // 10-second visibility-aware polling with no overlap and error backoff (10s -> 20s -> 40s -> 60s)
   useEffect(() => {
     if (!pinEntered || hotelPlan.toLowerCase() === "basic") return;
-    fetchOrders();
-    // 60-second fallback poll — safety net for brief Realtime disconnects.
-    const interval = setInterval(fetchOrders, 60000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      const delay = Math.min(10000 * Math.pow(2, errorStreakRef.current), 60000);
+      timer = setTimeout(async () => {
+        if (cancelled || document.visibilityState !== "visible") return;
+        await fetchOrders();
+        scheduleNext();
+      }, delay);
+    };
+
+    const runImmediateAndSchedule = async () => {
+      if (timer) clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
+      await fetchOrders();
+      scheduleNext();
+    };
+
+    runImmediateAndSchedule();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        errorStreakRef.current = 0;
+        runImmediateAndSchedule();
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
   }, [fetchOrders, pinEntered, hotelPlan]);
 
   // 3. Keep current time fresh
@@ -390,33 +452,35 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
   // PIN input keypad click handler
   const handleKeypadPress = (val: string) => {
     setPinError(false);
+    setPinErrorMsg("");
     if (val === "clear") {
       setPinInput("");
     } else {
       const nextPin = pinInput + val;
-      if (nextPin.length <= 4) {
+      if (nextPin.length <= pinLength) {
         setPinInput(nextPin);
-        if (nextPin.length === 4) {
+        if (nextPin.length === pinLength) {
           // Check PIN on the server
           fetch(`/api/kitchen/${hotelId}/auth`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ pin: nextPin }),
           })
-            .then((res) => {
+            .then(async (res) => {
+              const data = await res.json().catch(() => ({}));
               if (res.ok) {
-                return res.json();
+                return data;
               }
-              throw new Error("Invalid PIN");
+              throw new Error(data.error || "Incorrect PIN. Try again.");
             })
             .then((data) => {
               sessionStorage.setItem(`kitchen_token_${hotelId}`, data.token);
               setPinEntered(true);
-              // Initialize sound context on user action
               playBeep();
             })
-            .catch(() => {
+            .catch((err) => {
               setPinError(true);
+              setPinErrorMsg(err?.message || "Incorrect PIN. Try again.");
               setTimeout(() => setPinInput(""), 800);
             });
         }
@@ -490,13 +554,13 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
           {!kitchenPin ? (
             <div className="mt-8 p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex items-start space-x-3 text-amber-400 text-sm">
               <AlertTriangle className="flex-shrink-0 mt-0.5" size={18} />
-              <span>Kitchen PIN has not been configured for this hotel. Please set a 4-digit PIN in settings first.</span>
+              <span>Kitchen PIN has not been configured for this hotel. Please set a 6-digit PIN in settings first.</span>
             </div>
           ) : (
             <>
               {/* PIN Code display circles */}
               <div className="flex space-x-4 my-8">
-                {[...Array(4)].map((_, i) => (
+                {[...Array(pinLength)].map((_, i) => (
                   <div
                     key={i}
                     className={`h-4 w-4 rounded-full border-2 transition-all duration-200 ${
@@ -510,7 +574,11 @@ export default function KitchenPage({ params }: { params: Promise<{ hotelId: str
                 ))}
               </div>
 
-              {pinError && <p className="text-red-400 text-sm font-semibold mb-2 animate-bounce">Incorrect PIN. Try again.</p>}
+              {pinError && (
+                <p className="text-red-400 text-sm font-semibold mb-2 text-center max-w-xs">
+                  {pinErrorMsg || "Incorrect PIN. Try again."}
+                </p>
+              )}
 
               {/* Touchpad / Numpad Grid */}
               <div className="grid grid-cols-3 gap-4 w-full max-w-[280px]">

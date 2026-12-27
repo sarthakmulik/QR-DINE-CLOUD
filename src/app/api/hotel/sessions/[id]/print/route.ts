@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { printBill } from "@/lib/session-service";
 import type { TableSession } from "@/lib/types";
@@ -9,7 +9,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
 
     const { data: session } = await createAdminClient()
@@ -28,7 +28,7 @@ export async function POST(
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed" },
-      { status: 400 }
+      { status: getAuthErrorStatus(e, 400) }
     );
   }
 }

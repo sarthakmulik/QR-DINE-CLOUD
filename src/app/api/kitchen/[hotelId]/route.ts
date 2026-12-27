@@ -27,6 +27,7 @@ export async function GET(
     return NextResponse.json({
       name: hotel.name,
       hasPin: !!hotel.kitchen_pin,
+      pinLength: hotel.kitchen_pin ? hotel.kitchen_pin.length : 0,
       plan: hotel.plan,
     });
   } catch (err) {

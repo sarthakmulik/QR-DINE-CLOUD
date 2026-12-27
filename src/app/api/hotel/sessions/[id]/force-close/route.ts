@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recalculateSessionTotals, markAsPaid } from "@/lib/session-service";
 import type { TableSession } from "@/lib/types";
@@ -14,7 +14,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     const reason = body.reason || "Manually force-closed by hotel staff";
@@ -123,7 +123,7 @@ export async function POST(
     console.error("[Force Close] Error:", e);
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to force close session" },
-      { status: 500 }
+      { status: getAuthErrorStatus(e, 500) }
     );
   }
 }

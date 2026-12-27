@@ -6,6 +6,7 @@ import { PausedBanner } from "@/components/dashboard/paused-banner";
 import { ImpersonationBanner } from "@/components/dashboard/impersonation-banner";
 import { BroadcastBanner } from "@/components/dashboard/broadcast-banner";
 import { NetworkStatus } from "@/components/dashboard/network-status";
+import { PaymentIssuesBanner } from "@/components/dashboard/payment-issues-banner";
 import type { Hotel } from "@/lib/types";
 import { PlanProvider } from "@/lib/contexts/plan-context";
 import { PrinterProvider } from "@/components/providers/printer-provider";
@@ -75,6 +76,7 @@ export default async function DashboardLayout({
               )}
               <main className="flex-1 pt-[calc(3.5rem+1.25rem)] md:pt-0 pb-[calc(4rem+1rem)] md:pb-0 overflow-y-auto overscroll-y-none [scrollbar-gutter:stable]">
               <div className="max-w-7xl mx-auto w-full p-6 md:p-8 animate-fade-in">
+                <PaymentIssuesBanner />
                 {children}
               </div>
             </main>

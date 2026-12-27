@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAdminClient } from "@/lib/supabase/admin";
-import crypto from "crypto";
-import type { Hotel } from "@/lib/types";
+import { handleKitchenPinAuth } from "@/lib/kitchen-auth";
 
 export async function POST(
   req: NextRequest,
@@ -10,39 +8,19 @@ export async function POST(
   try {
     const { hotelId } = await props.params;
     const body = await req.json();
-    const { pin } = body as { pin: string };
+    const ip =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "127.0.0.1";
 
-    if (!pin || String(pin).length !== 4) {
-      return NextResponse.json({ error: "Invalid PIN format" }, { status: 400 });
-    }
+    const res = await handleKitchenPinAuth({
+      hotelId,
+      pin: body?.pin,
+      ip,
+    });
 
-    const sb = createAdminClient();
-    const { data: hotel, error } = await sb
-      .from("hotels")
-      .select("kitchen_pin")
-      .eq("id", hotelId)
-      .single<Hotel>();
-
-    if (error || !hotel) {
-      return NextResponse.json({ error: "Hotel not found" }, { status: 404 });
-    }
-
-    if (!hotel.kitchen_pin) {
-      return NextResponse.json({ error: "Kitchen PIN is not configured" }, { status: 400 });
-    }
-
-    if (hotel.kitchen_pin !== pin) {
-      return NextResponse.json({ error: "Invalid PIN" }, { status: 401 });
-    }
-
-    // Generate secure token signature based on service role key (only known to backend)
-    const salt = process.env.SUPABASE_SERVICE_ROLE_KEY || "fallback_salt";
-    const token = crypto
-      .createHash("sha256")
-      .update(`${hotel.kitchen_pin}-${hotelId}-${salt}`)
-      .digest("hex");
-
-    return NextResponse.json({ success: true, token });
+    const headers = res.retryAfter ? { "Retry-After": String(res.retryAfter) } : undefined;
+    return NextResponse.json(res.body, { status: res.status, headers });
   } catch (err) {
     console.error("Error in kitchen PIN auth route:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

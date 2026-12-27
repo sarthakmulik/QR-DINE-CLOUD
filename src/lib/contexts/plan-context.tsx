@@ -1,7 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
+import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 
 export type PlanType = "basic" | "pro" | "elite";
 
@@ -38,68 +37,50 @@ export function PlanProvider({
   const [hotelLogo, setHotelLogo] = useState<string | null>(null);
   const [attendanceQrToken, setAttendanceQrToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const supabase = createClient();
+
+  const fetchLatestPlan = useCallback(async (showSpinner = false) => {
+    if (!hotelId) return;
+    if (showSpinner) setLoading(true);
+    try {
+      const res = await fetch("/api/hotel/profile");
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.plan) {
+          setPlan(data.plan.toLowerCase() as PlanType);
+        }
+        if (data && data.serviceType) {
+          setServiceType(data.serviceType);
+        }
+        if (data && data.logo) {
+          setHotelLogo(data.logo);
+        }
+        if (data && data.attendanceQrToken !== undefined) {
+          setAttendanceQrToken(data.attendanceQrToken);
+        }
+      }
+    } catch (err) {
+      console.error("Error fetching hotel plan:", err);
+    } finally {
+      if (showSpinner) setLoading(false);
+    }
+  }, [hotelId]);
 
   useEffect(() => {
     if (!hotelId) return;
+    fetchLatestPlan(true);
 
-    const fetchLatestPlan = async () => {
-      setLoading(true);
-      try {
-        const res = await fetch("/api/hotel/profile");
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.plan) {
-            setPlan(data.plan.toLowerCase() as PlanType);
-          }
-          if (data && data.serviceType) {
-            setServiceType(data.serviceType);
-          }
-          if (data && data.logo) {
-            setHotelLogo(data.logo);
-          }
-          if (data && data.attendanceQrToken) {
-            setAttendanceQrToken(data.attendanceQrToken);
-          }
-        }
-      } catch (err) {
-        console.error("Error fetching hotel plan:", err);
-      } finally {
-        setLoading(false);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        fetchLatestPlan(false);
       }
     };
-
-    fetchLatestPlan();
-
-    // Subscribe to hotel plan updates in real-time
-    const channel = supabase
-      .channel(`hotel-plan-${hotelId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "UPDATE",
-          schema: "public",
-          table: "hotels",
-          filter: `id=eq.${hotelId}`,
-        },
-        (payload) => {
-          if (payload.new && payload.new.plan) {
-            setPlan(payload.new.plan.toLowerCase() as PlanType);
-          }
-          if (payload.new && payload.new.service_type) {
-            setServiceType(payload.new.service_type);
-          }
-          if (payload.new && payload.new.attendance_qr_token !== undefined) {
-            setAttendanceQrToken(payload.new.attendance_qr_token);
-          }
-        }
-      )
-      .subscribe();
-
+    window.addEventListener("focus", handleVisibility);
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
-      supabase.removeChannel(channel);
+      window.removeEventListener("focus", handleVisibility);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [hotelId, supabase]);
+  }, [hotelId, fetchLatestPlan]);
 
   const canAccess = (feature: string): boolean => {
     const p = plan.toLowerCase();
@@ -134,7 +115,7 @@ export function PlanProvider({
         return "unlimited";
       case "csv_export_limit":
         if (p === "basic") return 0;
-        if (p === "pro") return 30; // 30 days
+        if (p === "pro") return 30;
         return "unlimited";
       default:
         return 0;

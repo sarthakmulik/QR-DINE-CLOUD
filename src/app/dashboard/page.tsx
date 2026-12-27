@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
-import { useRealtimeRefresh } from "@/hooks/use-realtime-refresh";
 import { useOfflineMode } from "@/hooks/use-offline-mode";
 import { fetchOrQueue } from "@/lib/offline-sync";
 import { generateBillHTML, silentPrint, type PrinterSize } from "@/lib/bill-generator";
@@ -93,9 +92,9 @@ export default function TablesDashboardPage() {
   // creating a circular dependency in useOfflineMode options.
   const pollTablesRef = useRef<(() => Promise<any>) | null>(null);
   
-  // Coalescing refs to prevent duplicate parallel fetches
+  // Coalescing and backoff refs to prevent overlapping polls
   const activePollRef = useRef<Promise<TableData[] | undefined> | null>(null);
-  const pendingPollRef = useRef<boolean>(false);
+  const pollErrorStreakRef = useRef<number>(0);
 
   const { isOffline, queueLength, isSyncing, refreshQueue } = useOfflineMode({
     onSyncStart: () => {
@@ -293,38 +292,35 @@ export default function TablesDashboardPage() {
 
   const pollTables = useCallback(async (): Promise<TableData[] | undefined> => {
     // Don't overwrite optimistic state while offline queue is still replaying.
-    // isSyncingRef is set synchronously in onSyncStart — no render-cycle gap.
     if (isSyncingRef.current) return;
     if (!navigator.onLine) return;
-    
-    // Coalesce duplicate requests
+
+    // Never start a new poll while one is already running
     if (activePollRef.current) {
-      pendingPollRef.current = true;
       return activePollRef.current;
     }
 
-    const doFetch = async () => {
-      let result;
-      do {
-        pendingPollRef.current = false;
-        try {
-          const res = await fetch("/api/hotel/tables?includeStandalone=true");
-          if (res.ok) {
-            const tablesRaw = await res.json();
-            const tablesData = adjustTablesData(tablesRaw);
-            setTables(tablesData);
-            sessionStorage.setItem("admin_tables", JSON.stringify(tablesData));
-            setSelected((sel) => {
-              if (!sel) return sel;
-              return tablesData.find((t: TableData) => t.id === sel.id) || sel;
-            });
-            result = tablesData;
-          }
-        } catch (e) {
-          console.error("Error polling tables:", e);
+    const doFetch = async (): Promise<TableData[] | undefined> => {
+      try {
+        const res = await fetch("/api/hotel/tables?includeStandalone=true");
+        if (res.ok) {
+          const tablesRaw = await res.json();
+          const tablesData = adjustTablesData(tablesRaw);
+          setTables(tablesData);
+          sessionStorage.setItem("admin_tables", JSON.stringify(tablesData));
+          setSelected((sel) => {
+            if (!sel) return sel;
+            return tablesData.find((t: TableData) => t.id === sel.id) || sel;
+          });
+          pollErrorStreakRef.current = 0;
+          return tablesData;
         }
-      } while (pendingPollRef.current);
-      return result;
+        pollErrorStreakRef.current = Math.min(pollErrorStreakRef.current + 1, 3);
+      } catch (e) {
+        pollErrorStreakRef.current = Math.min(pollErrorStreakRef.current + 1, 3);
+        console.error("Error polling tables:", e);
+      }
+      return undefined;
     };
 
     activePollRef.current = doFetch().finally(() => {
@@ -337,11 +333,6 @@ export default function TablesDashboardPage() {
   useEffect(() => {
     pollTablesRef.current = pollTables;
   }, [pollTables]);
-
-  // --- Realtime: instant push updates ----------------------------------------
-  const tablesRef = useRef(tables);
-  const pendingSessionIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => { tablesRef.current = tables; }, [tables]);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -356,79 +347,48 @@ export default function TablesDashboardPage() {
     }
   }, []);
 
-  const guardedPollTablesRef = useRef(pollTables);
-  useEffect(() => { guardedPollTablesRef.current = pollTables; }, [pollTables]);
-  
-  const handleRealtimeEvent = useCallback((payload?: any) => {
-    if (isSyncingRef.current) return;
-    
-    if (payload) {
-      // Optimistic session tracking to fix race conditions where items are inserted 
-      // milliseconds after the session, but before our API fetch finishes.
-      if (payload.table === "table_sessions" && payload.new?.id) {
-        pendingSessionIdsRef.current.add(payload.new.id);
-      }
-
-      // 1. Ghost Items Fix: Filter global session_items events
-      if (payload.table === "session_items") {
-        const record = payload.new || payload.old;
-        if (record && record.session_id) {
-          const isActive = tablesRef.current.some(
-            t => t.currentSession?.id === record.session_id
-          ) || pendingSessionIdsRef.current.has(record.session_id);
-          
-          if (!isActive) return; // Drop irrelevant events to save performance
-        }
-      }
-      
-      // 2. Stale Revenue Fix: Refetch stats when a table closes
-      if (payload.table === "table_sessions" && payload.new) {
-        if (payload.new.status === "closed") {
-          fetchStats();
-        }
-      }
-    }
-    
-    guardedPollTablesRef.current();
-  }, [fetchStats]);
-
-  useRealtimeRefresh({
-    table: "table_sessions",
-    hotelId,
-    onRefresh: handleRealtimeEvent,
-    enabled: !!hotelId,
-  });
-
-  useRealtimeRefresh({
-    table: "session_items",
-    onRefresh: handleRealtimeEvent,
-    enabled: !!hotelId,
-  });
-
+  // 15-second visibility-aware polling with no overlap and exponential error backoff (15s -> 30s -> 60s -> 120s)
   useEffect(() => {
     loadTables();
-    // 60-second fallback poll — safety net for brief Realtime disconnects.
-    const interval = setInterval(() => {
-      if (!isSyncingRef.current) pollTables();
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [loadTables, pollTables]);
 
-  // Instantly refresh when tab regains focus (bypasses WebSocket reconnect delays)
-  useEffect(() => {
-    const handleFocus = () => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      const delay = Math.min(15000 * Math.pow(2, pollErrorStreakRef.current), 120000);
+      timer = setTimeout(async () => {
+        if (cancelled || document.visibilityState !== "visible") return;
+        if (!isSyncingRef.current) {
+          await pollTables();
+        }
+        scheduleNext();
+      }, delay);
+    };
+
+    scheduleNext();
+
+    const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible" && !isSyncingRef.current) {
-        pollTables();
+        pollErrorStreakRef.current = 0;
+        if (timer) clearTimeout(timer);
+        pollTables().finally(scheduleNext);
         fetchStats();
+      } else if (document.visibilityState !== "visible" && timer) {
+        clearTimeout(timer);
+        timer = null;
       }
     };
-    window.addEventListener("focus", handleFocus);
-    document.addEventListener("visibilitychange", handleFocus);
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     return () => {
-      window.removeEventListener("focus", handleFocus);
-      document.removeEventListener("visibilitychange", handleFocus);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [pollTables, fetchStats]);
+  }, [loadTables, pollTables, fetchStats]);
 
 
 

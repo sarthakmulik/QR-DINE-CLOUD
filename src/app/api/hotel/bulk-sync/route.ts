@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireHotelAccess, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { POST as createSession } from "@/app/api/hotel/sessions/route";
 import { POST as addItems } from "@/app/api/hotel/sessions/[id]/items/route";
 import { POST as checkout } from "@/app/api/hotel/sessions/[id]/checkout/route";
@@ -8,6 +9,7 @@ import { POST as print } from "@/app/api/hotel/sessions/[id]/print/route";
 
 export async function POST(req: NextRequest) {
   try {
+    await requireHotelAccess();
     const { actions } = await req.json();
     if (!Array.isArray(actions)) {
       return NextResponse.json({ error: "Invalid actions array" }, { status: 400 });
@@ -73,6 +75,12 @@ export async function POST(req: NextRequest) {
         }
 
         if (res) {
+          if (res.status === 401 || res.status === 403) {
+            // Auth/permission failure: preserve queued offline actions and stop batch
+            console.warn(`[Bulk Sync] Auth error ${res.status} on ${path}. Stopping batch.`);
+            break;
+          }
+
           if (res.status >= 500) {
             // Server error on this action. Stop processing to maintain chronological order.
             console.error(`[Bulk Sync] Server error ${res.status} on ${path}. Stopping batch.`);
@@ -116,6 +124,9 @@ export async function POST(req: NextRequest) {
       errors
     });
   } catch (e: any) {
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: e.message }, { status: getAuthErrorStatus(e) });
+    }
     console.error("[Bulk Sync] Fatal error:", e);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }

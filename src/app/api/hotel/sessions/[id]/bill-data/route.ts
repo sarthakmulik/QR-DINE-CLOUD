@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { NextRequest, NextResponse } from "next/server";
 
 export async function GET(
@@ -7,7 +7,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
     const sb = createAdminClient();
 
@@ -106,6 +106,7 @@ export async function GET(
     });
   } catch (err: any) {
     console.error("bill-data error:", err);
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const status = getAuthErrorStatus(err);
+    return NextResponse.json({ error: status === 403 ? "Forbidden" : "Unauthorized" }, { status });
   }
 }

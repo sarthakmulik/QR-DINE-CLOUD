@@ -1,9 +1,10 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { verifyQuickServiceOrderCookie } from "@/lib/order-cookie";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ hotelId: string; sessionId: string }> }
 ) {
   try {
@@ -12,20 +13,23 @@ export async function GET(
 
     const { data: session } = await sb
       .from("table_sessions")
-      .select("status, payment_reference, id, order_number")
+      .select("id, status, order_number, start_time")
       .eq("id", sessionId)
       .eq("hotel_id", hotelId)
-      .single();
+      .maybeSingle();
 
     if (!session) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    return NextResponse.json({ 
+    if (!verifyQuickServiceOrderCookie(req, hotelId, sessionId, session.start_time)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    return NextResponse.json({
       id: session.id,
       status: session.status,
-      payment_reference: session.payment_reference,
-      order_number: session.order_number
+      order_number: session.order_number,
     });
   } catch (err) {
     console.error("Status polling error:", err);

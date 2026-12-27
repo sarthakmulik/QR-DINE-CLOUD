@@ -1,6 +1,6 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(
@@ -8,10 +8,7 @@ export async function POST(
   props: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId, user } = await requireHotelAccess();
-    if (user.role !== "hotel_owner") {
-      return NextResponse.json({ error: "Only admins can perform this action" }, { status: 403 });
-    }
+    const { hotelId } = await requireHotelOwner();
 
     const { id: staffId } = await props.params;
     const sb = createAdminClient();
@@ -43,6 +40,6 @@ export async function POST(
     return NextResponse.json({ success: true });
   } catch (err: any) {
     console.error("Force clock out error:", err);
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json({ error: err.message || "Internal server error" }, { status: getAuthErrorStatus(err) });
   }
 }

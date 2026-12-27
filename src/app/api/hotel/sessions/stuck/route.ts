@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { TableSession } from "@/lib/types";
 import { mapTableSession } from "@/lib/types";
@@ -11,7 +11,7 @@ import { mapTableSession } from "@/lib/types";
  */
 export async function GET() {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const sb = createAdminClient();
 
     const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
@@ -49,7 +49,8 @@ export async function GET() {
     );
 
     return NextResponse.json(result);
-  } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  } catch (e) {
+    const status = getAuthErrorStatus(e);
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Unauthorized" }, { status });
   }
 }

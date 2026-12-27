@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import QRCode from "qrcode";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getDineUrl } from "@/lib/utils";
 import { getTableSignature } from "@/lib/crypto";
@@ -11,7 +11,7 @@ export async function POST(
   { params }: { params: Promise<{ tableId: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { tableId } = await params;
     const sb = createAdminClient();
 
@@ -54,11 +54,8 @@ export async function POST(
   } catch (e) {
     console.error("[Regenerate QR Error]:", e);
     const msg = e instanceof Error ? e.message : "Failed to regenerate QR";
-    if (msg === "Unauthorized") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    if (msg === "Forbidden") {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: msg }, { status: getAuthErrorStatus(e) });
     }
     return NextResponse.json({ error: msg }, { status: 400 });
   }

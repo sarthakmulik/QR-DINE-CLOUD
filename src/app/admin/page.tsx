@@ -194,7 +194,13 @@ export default function AdminPage() {
 
   async function handleDelete() {
     if (!deleteId) return;
-    await fetch(`/api/admin/hotels/${deleteId}`, { method: "DELETE" });
+    const res = await fetch(`/api/admin/hotels/${deleteId}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || "Failed to delete hotel");
+      setDeleteId(null);
+      return;
+    }
     setDeleteId(null);
     loadData();
   }

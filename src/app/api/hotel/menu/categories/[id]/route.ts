@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { MenuCategory } from "@/lib/types";
 
@@ -8,7 +8,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
     const body = await req.json();
     const sb = createAdminClient();
@@ -77,7 +77,10 @@ export async function PATCH(
       sortOrder: category!.sort_order,
     });
   } catch (e) {
-    if (e instanceof Error && e.message !== "Unauthorized") {
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: (e as Error).message }, { status: getAuthErrorStatus(e) });
+    }
+    if (e instanceof Error) {
       return NextResponse.json({ error: e.message }, { status: 400 });
     }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -89,7 +92,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
     const sb = createAdminClient();
 
@@ -115,7 +118,10 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (e) {
-    if (e instanceof Error && e.message !== "Unauthorized") {
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: (e as Error).message }, { status: getAuthErrorStatus(e) });
+    }
+    if (e instanceof Error) {
       return NextResponse.json({ error: e.message }, { status: 400 });
     }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

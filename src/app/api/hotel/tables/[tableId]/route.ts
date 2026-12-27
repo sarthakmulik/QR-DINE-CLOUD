@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import QRCode from "qrcode";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getDineUrl } from "@/lib/utils";
 import { getTableSignature } from "@/lib/crypto";
@@ -11,7 +11,7 @@ export async function PATCH(
   { params }: { params: Promise<{ tableId: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { tableId } = await params;
     const body = await req.json();
     const sb = createAdminClient();
@@ -96,7 +96,7 @@ export async function PATCH(
     console.error("[Edit Table]", e);
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to update table" },
-      { status: 500 }
+      { status: getAuthErrorStatus(e) }
     );
   }
 }
@@ -106,14 +106,14 @@ export async function DELETE(
   { params }: { params: Promise<{ tableId: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { tableId } = await params;
     const sb = createAdminClient();
 
     // Verify table exists and belongs to this hotel
     const { data: existing } = await sb
       .from("restaurant_tables")
-      .select("id")
+      .select("id, table_number, current_session_id")
       .eq("id", tableId)
       .eq("hotel_id", hotelId)
       .maybeSingle();
@@ -122,11 +122,65 @@ export async function DELETE(
       return NextResponse.json({ error: "Table not found" }, { status: 404 });
     }
 
-    // Delete table (this cascade deletes active sessions and session items in Supabase)
+    // Block deletion if this table has an active/pending session or unresolved payment issue
+    const { data: blockingSessions } = await sb
+      .from("table_sessions")
+      .select("id, status")
+      .eq("hotel_id", hotelId)
+      .or(`table_id.eq.${tableId},table_number.eq.${existing.table_number}`)
+      .in("status", [
+        "draft",
+        "payment_pending",
+        "open",
+        "checkout_initiated",
+        "bill_printed",
+        "ready_for_pickup",
+      ])
+      .limit(1);
+
+    if (blockingSessions && blockingSessions.length > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Cannot delete this table because it has an open session or payment pending. Close or settle the order first.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const { data: tableSessions } = await sb
+      .from("table_sessions")
+      .select("id")
+      .eq("hotel_id", hotelId)
+      .or(`table_id.eq.${tableId},table_number.eq.${existing.table_number}`);
+
+    const sessionIds = (tableSessions || []).map((s: { id: string }) => s.id);
+    if (sessionIds.length > 0) {
+      const { data: unresolvedAttempts } = await sb
+        .from("payment_attempts")
+        .select("id, status")
+        .eq("hotel_id", hotelId)
+        .in("session_id", sessionIds)
+        .in("status", ["authorized", "refund_required", "mismatch_pending"])
+        .limit(1);
+
+      if (unresolvedAttempts && unresolvedAttempts.length > 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Cannot delete this table because one of its sessions has an unresolved payment mismatch or refund. Resolve it from the dashboard first.",
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    // Delete table (payment_attempts rows survive with session_id SET NULL)
     const { error } = await sb
       .from("restaurant_tables")
       .delete()
-      .eq("id", tableId);
+      .eq("id", tableId)
+      .eq("hotel_id", hotelId);
 
     if (error) throw error;
 
@@ -135,7 +189,7 @@ export async function DELETE(
     console.error("[Delete Table]", e);
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to delete table" },
-      { status: 500 }
+      { status: getAuthErrorStatus(e) }
     );
   }
 }

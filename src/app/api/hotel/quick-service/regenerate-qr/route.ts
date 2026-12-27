@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import QRCode from "qrcode";
 import type { Hotel } from "@/lib/types";
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const sb = createAdminClient();
 
     // 1. Generate a new UUID for the quick_service_token
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     console.error("[Regenerate Quick Service QR Error]:", e);
     const msg = e instanceof Error ? e.message : "Failed to regenerate QR";
-    if (msg === "Unauthorized") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (isAuthError(e)) return NextResponse.json({ error: msg }, { status: getAuthErrorStatus(e) });
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }

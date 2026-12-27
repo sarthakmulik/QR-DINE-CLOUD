@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function GET() {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     const sb = createAdminClient();
 
     // Verify plan access (no extra DB query needed)
@@ -22,13 +22,13 @@ export async function GET() {
 
     return NextResponse.json(coupons);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: err.message || "Unauthorized" }, { status: getAuthErrorStatus(err, 401) });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     const body = await req.json();
 
     const { code, discountPercent, minBill, isActive } = body;
@@ -64,6 +64,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(coupon);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Server error" }, { status: 500 });
+    return NextResponse.json({ error: err.message || "Server error" }, { status: getAuthErrorStatus(err) });
   }
 }

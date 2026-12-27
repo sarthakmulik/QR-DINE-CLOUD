@@ -525,7 +525,8 @@ export default function QuickServiceClient({
   // Pre-Loader / Animations
   const [showWelcome, setShowWelcome] = useState(false);
   useEffect(() => {
-    if (initialHotel && initialHotel.welcome_animation_enabled) {
+    const enabled = (initialHotel as any)?.welcomeAnimationEnabled ?? initialHotel?.welcome_animation_enabled;
+    if (initialHotel && enabled) {
       setShowWelcome(true);
       const t = setTimeout(() => setShowWelcome(false), 2800);
       return () => clearTimeout(t);
@@ -533,7 +534,8 @@ export default function QuickServiceClient({
   }, [initialHotel]);
 
   if (showWelcome && initialHotel) {
-    return <WelcomeAnimation restaurantName={initialHotel.name || "Restaurant"} preset={initialHotel.welcome_animation_preset as any || "elegant"} onComplete={() => setShowWelcome(false)} />;
+    const preset = (initialHotel as any)?.welcomeAnimationPreset ?? initialHotel?.welcome_animation_preset ?? "elegant";
+    return <WelcomeAnimation restaurantName={initialHotel.name || "Restaurant"} preset={preset as any} onComplete={() => setShowWelcome(false)} />;
   }
 
   const qsTheme = hotel?.customizations?.qsTheme || "neo_brutalism";

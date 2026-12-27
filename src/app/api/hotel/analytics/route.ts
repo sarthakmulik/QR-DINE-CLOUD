@@ -1,13 +1,13 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { TableSession, SessionItem } from "@/lib/types";
 import { generateAdvancedInsights, AIInsight } from "@/lib/ai-engine";
 
 export async function GET(req: NextRequest) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { searchParams } = new URL(req.url);
     const from = searchParams.get("from");
     const to = searchParams.get("to");
@@ -282,6 +282,9 @@ export async function GET(req: NextRequest) {
       insights,
     });
   } catch (err) {
+    if (isAuthError(err)) {
+      return NextResponse.json({ error: (err as Error).message }, { status: getAuthErrorStatus(err) });
+    }
     console.error("Error in analytics API route:", err);
     return NextResponse.json({ error: "Unauthorized or server error" }, { status: 401 });
   }

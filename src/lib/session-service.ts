@@ -364,6 +364,9 @@ export async function removeItemFromSession(sessionId: string, itemId: string, h
   
   const session = sessionData as TableSession;
   if (session.status === "closed") throw new Error("Cannot modify closed session");
+  if (session.verified_payment_id || (session.paid_amount_paise ?? 0) > 0) {
+    throw new Error("Cannot modify session after online payment has been recorded");
+  }
   
   const { error } = await sb.from("session_items").delete().eq("id", itemId).eq("session_id", sessionId);
   if (error) throw new Error(error.message);
@@ -470,7 +473,13 @@ export async function markAsPaid(
   sessionId: string,
   paymentMethod: "Cash" | "UPI" | "Card",
   preVerifiedSession?: TableSession | null,
-  customerPhone?: string | null
+  customerPhone?: string | null,
+  onlinePayment?: {
+    verifiedPaymentId: string;
+    paidAmountPaise: number;
+    paymentReference: string;
+    expectedStatuses?: SessionStatus[];
+  }
 ) {
   const sb = admin();
   let session: TableSession;
@@ -513,22 +522,45 @@ export async function markAsPaid(
   if (customerPhone !== undefined) {
     updatePayload.customer_phone = customerPhone;
   }
+  if (onlinePayment) {
+    updatePayload.verified_payment_id = onlinePayment.verifiedPaymentId;
+    updatePayload.paid_amount_paise = onlinePayment.paidAmountPaise;
+    updatePayload.payment_reference = onlinePayment.paymentReference;
+  }
 
-  const [updateSessionRes] = await Promise.all([
-    sb.from("table_sessions")
-      .update(updatePayload)
-      .eq("id", sessionId)
-      .neq("status", "closed")
-      .select("*")
-      .maybeSingle(),
-    session.table_id ? sb.from("restaurant_tables").update({ current_session_id: null }).eq("id", session.table_id) : Promise.resolve(),
-  ]);
+  let updateQuery = sb
+    .from("table_sessions")
+    .update(updatePayload)
+    .eq("id", sessionId)
+    .eq("hotel_id", session.hotel_id)
+    .neq("status", "closed");
+
+  if (onlinePayment) {
+    updateQuery = updateQuery.is("verified_payment_id", null);
+    if (onlinePayment.expectedStatuses && onlinePayment.expectedStatuses.length > 0) {
+      updateQuery = updateQuery.in("status", onlinePayment.expectedStatuses);
+    }
+  }
+
+  // Win the conditional session update BEFORE clearing table pointer or running side effects.
+  const updateSessionRes = await updateQuery.select("*").maybeSingle();
 
   const closed = updateSessionRes.data as TableSession | null;
+  if (updateSessionRes.error) throw new Error(updateSessionRes.error?.message || "Failed to close session");
   if (!closed) {
     throw new Error("ALREADY_CLOSED");
   }
-  if (updateSessionRes.error) throw new Error(updateSessionRes.error?.message || "Failed to close session");
+
+  if (session.table_id) {
+    const { error: tableClearErr } = await sb
+      .from("restaurant_tables")
+      .update({ current_session_id: null })
+      .eq("id", session.table_id)
+      .eq("current_session_id", sessionId);
+    if (tableClearErr) {
+      throw new Error(tableClearErr.message || "Failed to release table");
+    }
+  }
 
   // Deduct Inventory asynchronously (don't block the checkout)
   if (hotel?.id) {
@@ -635,23 +667,23 @@ async function runAutoCleanup(hotelId: string) {
 
     // 1b. QR takeaway (virtual table) sessions that were opened but never got a single item.
     sb.from("table_sessions")
-      .update({ status: "cancelled", closed_at: new Date().toISOString() })
+      .update({ status: "cancelled", closed_at: new Date().toISOString(), cancelled_by: "auto_cleanup" })
       .eq("hotel_id", hotelId)
       .gte("table_number", 900000)
       .eq("status", "open")
       .eq("subtotal", 0)
       .lt("start_time", twoHoursAgo),
 
-    // 2. Auto-cancel unpaid QS orders abandoned for 10 mins
+    // 2. Auto-cancel unpaid QS orders abandoned for 10 mins (respect payment_started_at if set)
     sb.from("table_sessions")
-      .update({ status: "cancelled", closed_at: new Date().toISOString() })
+      .update({ status: "cancelled", closed_at: new Date().toISOString(), cancelled_by: "auto_cleanup" })
       .eq("hotel_id", hotelId)
       .eq("status", "payment_pending")
-      .lt("start_time", tenMinsAgo),
+      .or(`and(payment_started_at.is.null,start_time.lt.${tenMinsAgo}),payment_started_at.lt.${tenMinsAgo}`),
 
     // 3. Auto-discard stale drafts that were never submitted
     sb.from("table_sessions")
-      .update({ status: "cancelled", closed_at: new Date().toISOString() })
+      .update({ status: "cancelled", closed_at: new Date().toISOString(), cancelled_by: "auto_cleanup" })
       .eq("hotel_id", hotelId)
       .eq("status", "draft")
       .lt("start_time", twoHoursAgo),

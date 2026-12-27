@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(req: NextRequest) {
   try {
-    const { user } = await requireHotelAccess();
+    const { user } = await requireHotelOwner();
     
     const body = await req.json();
     const { password } = body;
@@ -34,6 +34,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true });
   } catch (err: any) {
     console.error("Password verification error:", err);
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { error: isAuthError(err) ? err.message : "Unauthorized" },
+      { status: getAuthErrorStatus(err, 401) }
+    );
   }
 }

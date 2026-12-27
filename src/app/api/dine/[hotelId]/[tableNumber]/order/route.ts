@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getOrCreateOpenSession, addItemToSession, recalculateSessionTotals } from "@/lib/session-service";
 import type { Hotel, MenuItem, SessionItem, TableSession } from "@/lib/types";
-import { mapTableSession } from "@/lib/types";
+import { mapPublicHotel, sanitizePublicTableSession } from "@/lib/types";
 import { verifyTableSignature } from "@/lib/crypto";
 import { sendStaffPush, sendStaffPushSequential } from "@/lib/push";
 import crypto from "crypto";
@@ -136,7 +136,11 @@ export async function POST(
       }
       if (sessionResult.error === "checkout") {
         return NextResponse.json(
-          { error: "Your bill is being prepared. No new items can be added.", session: sessionResult.session, hotel: sessionResult.hotel },
+          {
+            error: "Your bill is being prepared. No new items can be added.",
+            session: sanitizePublicTableSession(sessionResult.session),
+            hotel: sessionResult.hotel ? mapPublicHotel(sessionResult.hotel as Hotel) : undefined,
+          },
           { status: 423 }
         );
       }
@@ -213,7 +217,7 @@ export async function POST(
       revalidateTag(`staff-overview-${hotelId}`);
       revalidateTag(`kitchen-orders-${hotelId}`);
 
-      return NextResponse.json(lastResult);
+      return NextResponse.json(sanitizePublicTableSession(lastResult));
     }
 
     // Fallback: all items were unavailable

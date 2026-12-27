@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelAccess, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapTableSession } from "@/lib/types";
 import type { SessionItem, TableSession } from "@/lib/types";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const sb = createAdminClient();
 
     // --- AUTO-CLEANUP LOGIC ---
@@ -41,8 +41,9 @@ export async function GET() {
     });
 
     return NextResponse.json(result);
-  } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  } catch (e) {
+    const status = getAuthErrorStatus(e);
+    return NextResponse.json({ error: e instanceof Error ? e.message : "Unauthorized" }, { status });
   }
 }
 
@@ -67,7 +68,7 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to create session" },
-      { status: 500 }
+      { status: getAuthErrorStatus(e, 500) }
     );
   }
 }

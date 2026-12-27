@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recalculateSessionTotals } from "@/lib/session-service";
 
@@ -8,7 +8,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
     const body = await req.json();
     const { code } = body;
@@ -29,6 +29,12 @@ export async function POST(
 
     if (session.status === "closed") {
       return NextResponse.json({ error: "Session is already closed" }, { status: 400 });
+    }
+    if (session.verified_payment_id || (session.paid_amount_paise ?? 0) > 0) {
+      return NextResponse.json(
+        { error: "Cannot change coupon after online payment has been recorded." },
+        { status: 409 }
+      );
     }
 
     // 2. If code is provided, validate coupon
@@ -76,7 +82,7 @@ export async function POST(
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to apply coupon" },
-      { status: 500 }
+      { status: getAuthErrorStatus(e, 500) }
     );
   }
 }

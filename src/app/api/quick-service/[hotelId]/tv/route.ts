@@ -13,7 +13,7 @@ export async function GET(
     // Fetch orders that are QS (table_id is null) and status is open or ready_for_pickup
     const { data: sessions, error } = await sb
       .from("table_sessions")
-      .select("id, order_number, status, updated_at")
+      .select("id, order_number, status")
       .eq("hotel_id", hotelId)
       .is("table_id", null)
       .in("status", ["open", "ready_for_pickup"])
@@ -23,7 +23,7 @@ export async function GET(
       throw error;
     }
 
-    return NextResponse.json({ sessions });
+    return NextResponse.json({ sessions: sessions || [] });
   } catch (err: any) {
     console.error(err);
     return NextResponse.json({ error: err.message }, { status: 500 });

@@ -21,6 +21,7 @@
 # misc
 .DS_Store
 *.pem
+*.bak
 
 # debug
 npm-debug.log*
@@ -54,9 +55,18 @@ android-app/android/.gradle/
 android-app/android/app/build/
 android-app/android/capacitor-cordova-android-plugins/
 firebase-adminsdk.json
-# scratch patch scripts
+
+# scratch and one-off files
+/scratch/
 /patch*.js
-/scratch-*.js
+/scratch*
+/check_*.js
+/test-*.js
+/test_*.js
+/test-tailwind.css
+/clean_page.tsx
+/git_log.txt
+/backup.tsx
 
 # Graphify local knowledge graph
 /graphify-out/

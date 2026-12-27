@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getOrCreateQuickServiceSession, confirmQuickServiceOrder, recalculateSessionTotals } from "@/lib/session-service";
 import { revalidateTag } from "next/cache";
+import { mapPublicQuickServiceSession } from "@/lib/types";
+import { attachQuickServiceOrderCookie } from "@/lib/order-cookie";
 
 // ─── Simple in-process rate limiter for order creation ───────────────────────
 // Keyed by "ip:hotelId" → { count, windowStart }
@@ -57,6 +59,11 @@ export async function POST(
       );
     }
     // ─────────────────────────────────────────────────────────────────────────
+
+    // Fail closed if ORDER_COOKIE_SECRET is missing before creating any session
+    if (!process.env.ORDER_COOKIE_SECRET || process.env.ORDER_COOKIE_SECRET.trim().length === 0) {
+      return NextResponse.json({ error: "Order session signing is not configured" }, { status: 500 });
+    }
 
     const body = await req.json();
     const { items, paymentMethod, orderType } = body;
@@ -150,7 +157,18 @@ export async function POST(
     revalidateTag(`kitchen-orders-${hotelId}`);
     revalidateTag(`staff-overview-${hotelId}`);
 
-    return NextResponse.json({ session: finalSession });
+    const publicSession = mapPublicQuickServiceSession({
+      id: finalSession.id,
+      status: finalSession.status,
+      order_number: finalSession.orderNumber ?? null,
+      total: finalSession.total,
+      payment_method: finalSession.paymentMethod ?? null,
+      start_time: finalSession.startTime,
+    });
+
+    const response = NextResponse.json({ session: publicSession });
+    attachQuickServiceOrderCookie(req, response, hotelId, finalSession.id);
+    return response;
   } catch (err: any) {
     console.error("Quick service order error:", err);
     return NextResponse.json({ error: err.message || "Failed to process order" }, { status: 500 });

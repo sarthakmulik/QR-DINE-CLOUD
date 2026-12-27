@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAudit } from "@/lib/audit";
 
@@ -9,7 +9,7 @@ export async function PATCH(
   props: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId, user } = await requireHotelAccess();
+    const { hotelId, user } = await requireHotelOwner();
     const { id } = await props.params;
     const body = await req.json();
 
@@ -88,7 +88,7 @@ export async function PATCH(
 
     return NextResponse.json(staff);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Server error" }, { status: 500 });
+    return NextResponse.json({ error: err.message || "Server error" }, { status: getAuthErrorStatus(err) });
   }
 }
 
@@ -97,7 +97,7 @@ export async function DELETE(
   props: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId, user } = await requireHotelAccess();
+    const { hotelId, user } = await requireHotelOwner();
     const { id } = await props.params;
 
     const sb = createAdminClient();
@@ -134,6 +134,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Server error" }, { status: 500 });
+    return NextResponse.json({ error: err.message || "Server error" }, { status: getAuthErrorStatus(err) });
   }
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapMenuItem } from "@/lib/types";
 import type { MenuCategory, MenuItem } from "@/lib/types";
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const sb = createAdminClient();
 
     const { data: categoriesRes, error } = await sb
@@ -33,14 +33,17 @@ export async function GET() {
     });
 
     return NextResponse.json(result);
-  } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: isAuthError(err) ? (err as Error).message : "Unauthorized" },
+      { status: getAuthErrorStatus(err, 401) }
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const body = await req.json();
 
     const name = String(body.name || "").trim();
@@ -85,7 +88,10 @@ export async function POST(req: NextRequest) {
       sortOrder: category!.sort_order,
     });
   } catch (e) {
-    if (e instanceof Error && e.message !== "Unauthorized") {
+    if (isAuthError(e)) {
+      return NextResponse.json({ error: (e as Error).message }, { status: getAuthErrorStatus(e) });
+    }
+    if (e instanceof Error) {
       return NextResponse.json({ error: e.message }, { status: 400 });
     }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

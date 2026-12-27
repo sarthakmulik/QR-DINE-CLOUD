@@ -13,9 +13,9 @@ export default async function TvTrackingPage({
 
   const { data: hotel } = await sb
     .from("hotels")
-    .select("*")
+    .select("id, name, logo")
     .eq("id", hotelId)
-    .maybeSingle<Hotel>();
+    .maybeSingle<Pick<Hotel, "id" | "name" | "logo">>();
 
   if (!hotel) {
     notFound();

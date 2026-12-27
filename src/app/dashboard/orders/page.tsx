@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import useSWR from "swr";
-import { useRealtimeRefresh } from "@/hooks/use-realtime-refresh";
 import { useOfflineMode } from "@/hooks/use-offline-mode";
 import { fetchOrQueue } from "@/lib/offline-sync";
 import Link from "next/link";
@@ -43,46 +42,64 @@ export default function LiveOrdersPage() {
   const { isOffline, queueLength, isSyncing, refreshQueue } = useOfflineMode();
 
   const { data: sessions = [], mutate, error, isValidating } = useSWR<Session[]>("/api/hotel/sessions", fetcher, {
-    // 60-second fallback poll — Realtime subscription below is the primary update path.
-    refreshInterval: 60000,
-    revalidateOnFocus: true,
+    refreshInterval: 0,
+    revalidateOnFocus: false,
   });
 
-  const sessionsRef = useRef(sessions);
-  const pendingSessionIdsRef = useRef<Set<string>>(new Set());
+  const pollInFlightRef = useRef(false);
+  const errorStreakRef = useRef(0);
+
+  // 15-second visibility-aware polling with no overlap and error backoff (15s -> 30s -> 60s -> 120s)
   useEffect(() => {
-    sessionsRef.current = sessions;
-  }, [sessions]);
+    if (!hotelId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-  const handleRealtimeRefresh = useCallback((payload?: any) => {
-    if (payload?.table === "table_sessions" && payload.new?.id) {
-      pendingSessionIdsRef.current.add(payload.new.id);
-    }
+    const runPoll = async () => {
+      if (pollInFlightRef.current || isValidating) return;
+      pollInFlightRef.current = true;
+      try {
+        await mutate(undefined, { revalidate: true, throwOnError: true });
+        errorStreakRef.current = 0;
+      } catch {
+        errorStreakRef.current = Math.min(errorStreakRef.current + 1, 3);
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    };
 
-    if (payload?.table === "session_items") {
-      const record = payload.new || payload.old;
-      const isActive = record?.session_id && (
-        sessionsRef.current.some(session => session.id === record.session_id) ||
-        pendingSessionIdsRef.current.has(record.session_id)
-      );
-      if (!isActive) return;
-    }
+    const scheduleNext = () => {
+      if (cancelled || document.visibilityState !== "visible") return;
+      const delay = Math.min(15000 * Math.pow(2, errorStreakRef.current), 120000);
+      timer = setTimeout(async () => {
+        if (cancelled || document.visibilityState !== "visible") return;
+        await runPoll();
+        scheduleNext();
+      }, delay);
+    };
 
-    mutate();
-  }, [mutate]);
+    scheduleNext();
 
-  useRealtimeRefresh({
-    table: "table_sessions",
-    hotelId,
-    onRefresh: handleRealtimeRefresh,
-    enabled: !!hotelId,
-  });
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        errorStreakRef.current = 0;
+        if (timer) clearTimeout(timer);
+        runPoll().finally(scheduleNext);
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
 
-  useRealtimeRefresh({
-    table: "session_items",
-    onRefresh: handleRealtimeRefresh,
-    enabled: !!hotelId,
-  });
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [hotelId, mutate, isValidating]);
 
   const loading = !error && sessions.length === 0 && isValidating;
   const isRefreshing = isValidating;

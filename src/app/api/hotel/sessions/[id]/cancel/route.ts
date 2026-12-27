@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { TableSession } from "@/lib/types";
 import { revalidateTag } from "next/cache";
@@ -13,7 +13,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id } = await params;
 
     const sb = createAdminClient();
@@ -47,6 +47,7 @@ export async function POST(
       .update({
         status: "cancelled",
         closed_at: now,
+        cancelled_by: "staff",
       })
       .eq("id", id)
       .eq("hotel_id", hotelId)
@@ -77,7 +78,7 @@ export async function POST(
     console.error("[Cancel Order] Error:", e);
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to cancel order" },
-      { status: 500 }
+      { status: getAuthErrorStatus(e, 500) }
     );
   }
 }

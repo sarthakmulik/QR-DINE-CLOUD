@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createStandaloneSession } from "@/lib/session-service";
 
 const standaloneOrderSchema = z.object({
@@ -21,7 +21,7 @@ const standaloneOrderSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const parsed = standaloneOrderSchema.safeParse(await req.json().catch(() => ({})));
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid order" }, { status: 400 });
@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result.session, { status: result.created ? 201 : 200 });
   } catch (e) {
     const message = e instanceof Error ? e.message : "Failed to create session";
-    const status = message === "Unauthorized" ? 401 : message === "Forbidden" ? 403 : 500;
+    const status = getAuthErrorStatus(e, 500);
     return NextResponse.json({ error: message }, { status });
   }
 }

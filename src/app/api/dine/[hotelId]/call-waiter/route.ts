@@ -2,21 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyTableSignature } from "@/lib/crypto";
 import { sendStaffPushSequential, sendStaffPush } from "@/lib/push";
+import { consumeRateLimit } from "@/lib/rate-limit";
 import { revalidateTag } from "next/cache";
 
-const lastWaiterCalls = new Map<string, number>();
-
-// Cleanup helper for expired table call keys
-if (typeof setInterval !== "undefined") {
-  setInterval(() => {
-    const now = Date.now();
-    for (const [key, timestamp] of lastWaiterCalls.entries()) {
-      if (now - timestamp > 60000) {
-        lastWaiterCalls.delete(key);
-      }
-    }
-  }, 60000);
-}
+const WAITER_TABLE_WINDOW_MS = 30 * 1000; // 1 call per table every 30s
+const WAITER_IP_MAX = 60; // high cap for shared restaurant Wi-Fi NAT
+const WAITER_IP_WINDOW_MS = 5 * 60 * 1000;
 
 export async function POST(
   req: NextRequest,
@@ -31,18 +22,6 @@ export async function POST(
     if (isNaN(parsedTableNum) || parsedTableNum < 1) {
       return NextResponse.json({ error: "Invalid table number." }, { status: 400 });
     }
-
-    // Enforce 30-second cooldown per table to block spammed waiter calls
-    const callKey = `${hotelId}:${parsedTableNum}`;
-    const lastCall = lastWaiterCalls.get(callKey);
-    if (lastCall && Date.now() - lastCall < 30000) {
-      const secondsLeft = Math.ceil((30000 - (Date.now() - lastCall)) / 1000);
-      return NextResponse.json(
-        { error: `Please wait ${secondsLeft} seconds before calling the waiter again.` },
-        { status: 429 }
-      );
-    }
-    lastWaiterCalls.set(callKey, Date.now());
 
     const sb = createAdminClient();
 
@@ -70,6 +49,45 @@ export async function POST(
       );
     }
 
+    // Verify optional sessionId belongs to this hotel
+    if (sessionId) {
+      const { data: validSession } = await sb
+        .from("table_sessions")
+        .select("id")
+        .eq("id", sessionId)
+        .eq("hotel_id", hotelId)
+        .maybeSingle();
+
+      if (!validSession) {
+        return NextResponse.json({ error: "Invalid table session." }, { status: 404 });
+      }
+    }
+
+    // Atomic DB-backed rate limits: tight per table, high cap per shared restaurant Wi-Fi IP
+    const ip =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "127.0.0.1";
+
+    const [tableLimit, ipLimit] = await Promise.all([
+      consumeRateLimit(`waiter:tbl:${hotelId}:${parsedTableNum}`, 1, WAITER_TABLE_WINDOW_MS, sb),
+      consumeRateLimit(`waiter:ip:${hotelId}:${ip}`, WAITER_IP_MAX, WAITER_IP_WINDOW_MS, sb),
+    ]);
+
+    if (!tableLimit.allowed) {
+      return NextResponse.json(
+        { error: `Please wait ${tableLimit.lockTimeLeft} seconds before calling the waiter again.` },
+        { status: 429, headers: { "Retry-After": String(tableLimit.lockTimeLeft) } }
+      );
+    }
+
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many waiter requests from this network. Please wait a moment." },
+        { status: 429, headers: { "Retry-After": String(ipLimit.lockTimeLeft) } }
+      );
+    }
+
     // 2. Insert waiter request
     const { data: request, error } = await sb
       .from("waiter_requests")
@@ -78,20 +96,22 @@ export async function POST(
         table_number: parsedTableNum,
         status: "pending",
         reason,
-        session_id: sessionId || null
+        session_id: sessionId || null,
       })
       .select("*")
       .single();
 
     if (error) throw error;
 
-    const pushTitle = reason === "cash_collection" 
-      ? `💵 Cash Collection: Table ${parsedTableNum}`
-      : `🔔 Table ${parsedTableNum} — Waiter Needed!`;
-      
-    const pushBody = reason === "cash_collection"
-      ? `Table ${parsedTableNum} is ready to pay with Cash.`
-      : `Table ${parsedTableNum} is calling for assistance.`;
+    const pushTitle =
+      reason === "cash_collection"
+        ? `💵 Cash Collection: Table ${parsedTableNum}`
+        : `🔔 Table ${parsedTableNum} — Waiter Needed!`;
+
+    const pushBody =
+      reason === "cash_collection"
+        ? `Table ${parsedTableNum} is ready to pay with Cash.`
+        : `Table ${parsedTableNum} is calling for assistance.`;
 
     // MUST await this so serverless environments (Vercel) don't kill the Firebase JWT handshake!
     const assignedStaffId = await sendStaffPushSequential(hotelId, {
@@ -99,7 +119,7 @@ export async function POST(
       body: pushBody,
       tag: `waiter-${hotelId}-${parsedTableNum}`,
       url: "/staff",
-      channelId: "waiter_alerts"
+      channelId: "waiter_alerts",
     });
 
     if (assignedStaffId) {
@@ -107,28 +127,25 @@ export async function POST(
       request.assigned_staff_id = assignedStaffId;
     }
 
-    // Background Escalation Matrix
-    // Because Next.js `next start` is a persistent Node process, we can safely use setTimeout.
     const requestId = request.id;
-    
+
     // Level 1 Escalation: 3 Minutes (Broadcast to all waiters)
     setTimeout(async () => {
       try {
         const checkSb = createAdminClient();
         const { data: check } = await checkSb.from("waiter_requests").select("status").eq("id", requestId).single();
         if (check && check.status === "pending") {
-          // Unassign the request so anyone can take it
           await checkSb.from("waiter_requests").update({ assigned_staff_id: null }).eq("id", requestId);
-          
+
           sendStaffPush(hotelId, {
             title: `⚠️ ESCALATION: Table ${parsedTableNum}`,
             body: `Table ${parsedTableNum} has been waiting for 3 minutes! Any waiter respond!`,
             tag: `waiter-${hotelId}-${parsedTableNum}`,
             url: "/staff",
-            channelId: "waiter_alerts"
+            channelId: "waiter_alerts",
           });
         }
-      } catch (e) {
+      } catch {
         // silent fail for background task
       }
     }, 3 * 60 * 1000);
@@ -144,10 +161,10 @@ export async function POST(
             body: `Table ${parsedTableNum} has been ignored for 5 minutes!`,
             tag: `waiter-${hotelId}-${parsedTableNum}`,
             url: "/staff",
-            channelId: "waiter_alerts"
+            channelId: "waiter_alerts",
           });
         }
-      } catch (e) {
+      } catch {
         // silent fail for background task
       }
     }, 5 * 60 * 1000);

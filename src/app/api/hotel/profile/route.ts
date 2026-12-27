@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { validatePassword } from "@/lib/utils";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapHotel } from "@/lib/types";
+import { clearKitchenLockoutForHotel } from "@/lib/rate-limit";
 import type { Hotel } from "@/lib/types";
 
 export async function GET() {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { data: hotel, error } = await createAdminClient()
       .from("hotels")
       .select("*")
@@ -22,14 +23,17 @@ export async function GET() {
       ...mapHotel(hotel),
       whatsappCustomApiKey: hotel.whatsapp_custom_api_key ?? null
     });
-  } catch {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: isAuthError(err) ? (err as Error).message : "Unauthorized" },
+      { status: getAuthErrorStatus(err, 401) }
+    );
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
-    const { user, hotelId } = await requireHotelAccess();
+    const { user, hotelId } = await requireHotelOwner();
     const userId = user.id;
     const body = await req.json();
     const sb = createAdminClient();
@@ -142,8 +146,8 @@ export async function PATCH(req: NextRequest) {
 
     if (body.kitchenPin !== undefined) {
       const pin = String(body.kitchenPin || "").replace(/\D/g, "");
-      if (pin && pin.length !== 4) {
-        return NextResponse.json({ error: "Kitchen PIN must be exactly 4 digits" }, { status: 400 });
+      if (pin && pin !== currentHotel.kitchen_pin && pin.length !== 6) {
+        return NextResponse.json({ error: "New Kitchen PIN must be exactly 6 digits" }, { status: 400 });
       }
       updates.kitchen_pin = pin || null;
     }
@@ -237,6 +241,11 @@ export async function PATCH(req: NextRequest) {
         throw error;
       }
 
+      // Clear any kitchen PIN lockouts if the PIN was changed
+      if (updates.kitchen_pin !== undefined && updates.kitchen_pin !== currentHotel.kitchen_pin) {
+        await clearKitchenLockoutForHotel(hotelId);
+      }
+
       // Auto-Clock-Out Waiters if the hotel is paused/suspended
       if (updates.status === "paused" || updates.status === "suspended") {
         await sb
@@ -268,6 +277,9 @@ export async function PATCH(req: NextRequest) {
       whatsappCustomApiKey: hotel.whatsapp_custom_api_key ?? null
     });
   } catch (err: any) {
+    if (isAuthError(err)) {
+      return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
+    }
     console.error("Hotel profile patch error:", err);
     return NextResponse.json({ error: err.message || "Unauthorized" }, { status: 401 });
   }

@@ -4,9 +4,13 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { checkLoginRateLimit, recordLoginFailure, resetLoginAttempts } from "@/lib/rate-limit";
+import { getStaffTokenSecret, signStaffToken } from "@/lib/staff-tokens";
 
 export async function POST(req: NextRequest) {
   try {
+    if (!getStaffTokenSecret()) {
+      return NextResponse.json({ error: "Staff authentication signing is not configured." }, { status: 500 });
+    }
     const body = await req.json();
     const { email, password } = body;
 
@@ -97,11 +101,8 @@ export async function POST(req: NextRequest) {
     await resetLoginAttempts(ipKey);
     await resetLoginAttempts(emailKey);
 
-    // Generate HMAC-signed token
-    const salt = process.env.SUPABASE_SERVICE_ROLE_KEY || "fallback_salt";
-    const tokenPayload = `${staff.id}|${Date.now()}`;
-    const signature = crypto.createHmac("sha256", salt).update(tokenPayload).digest("hex");
-    const signedToken = `${tokenPayload}|${signature}`;
+    // Generate domain-separated HMAC-signed token using STAFF_TOKEN_SECRET
+    const signedToken = signStaffToken(staff.id);
 
     // 4. Set staff session cookie
     const sessionData = {

@@ -29,11 +29,13 @@ Open **Supabase Dashboard → SQL Editor** and run the full contents of:
 
 ### 4. Seed Super Admin
 
+Set `SUPER_ADMIN_PASSWORD` in your environment (never commit or hardcode it), then run:
+
 ```bash
-npm run db:seed
+SUPER_ADMIN_PASSWORD="your-strong-password" npm run db:seed
 ```
 
-Creates: `sarthakmulik16@gmail.com` / `SuperAdmin@123`
+Creates the initial super admin account for `SUPER_ADMIN_EMAIL` (defaults to `sarthakmulik16@gmail.com`).
 
 ### 5. Enable Google OAuth (optional)
 

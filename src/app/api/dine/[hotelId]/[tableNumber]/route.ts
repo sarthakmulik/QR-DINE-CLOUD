@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { mapHotel, mapMenuItem, mapTableSession } from "@/lib/types";
+import { mapPublicHotel, mapMenuItem, mapTableSession, sanitizePublicTableSession } from "@/lib/types";
 import type { Hotel, MenuCategory, MenuItem, RestaurantTable, SessionItem, TableSession } from "@/lib/types";
 import { verifyTableSignature } from "@/lib/crypto";
 
@@ -45,7 +45,7 @@ export async function GET(
     }
 
     if (hotel.status === "paused" || hotel.status === "suspended") {
-      return NextResponse.json({ error: "paused", hotel: mapHotel(hotel) }, { status: 403 });
+      return NextResponse.json({ error: "paused", hotel: mapPublicHotel(hotel) }, { status: 403 });
     }
 
     const categories = (categoriesRes.data || []) as MenuCategory[];
@@ -83,24 +83,24 @@ export async function GET(
         .from("table_sessions").select("*, session_items(*)")
         .eq("hotel_id", hotelId).eq("table_number", tableNumber).not("status", "in", "(closed,cancelled)").order("start_time", { ascending: false }).limit(1).maybeSingle();
       if (sessionWithItems) {
-        activeSession = mapTableSession(sessionWithItems as TableSession, (sessionWithItems.session_items || []) as SessionItem[]);
+        activeSession = sanitizePublicTableSession(mapTableSession(sessionWithItems as TableSession, (sessionWithItems.session_items || []) as SessionItem[]));
       }
     } else if (table.current_session_id) {
       const { data: sessionWithItems } = await sb
         .from("table_sessions").select("*, session_items(*)")
         .eq("id", table.current_session_id).maybeSingle();
       if (sessionWithItems && sessionWithItems.status !== "closed") {
-        activeSession = mapTableSession(sessionWithItems as TableSession, (sessionWithItems.session_items || []) as SessionItem[]);
+        activeSession = sanitizePublicTableSession(mapTableSession(sessionWithItems as TableSession, (sessionWithItems.session_items || []) as SessionItem[]));
       }
     }
 
     if (activeSession) {
       if (activeSession.status === "checkout_initiated" || activeSession.status === "bill_printed") {
-        return NextResponse.json({ error: "checkout", hotel: mapHotel(hotel), session: activeSession, categories: categoriesWithItems });
+        return NextResponse.json({ error: "checkout", hotel: mapPublicHotel(hotel), session: activeSession, categories: categoriesWithItems });
       }
-      return NextResponse.json({ hotel: mapHotel(hotel), session: activeSession, categories: categoriesWithItems });
+      return NextResponse.json({ hotel: mapPublicHotel(hotel), session: activeSession, categories: categoriesWithItems });
     }
-    return NextResponse.json({ hotel: mapHotel(hotel), session: null, categories: categoriesWithItems });
+    return NextResponse.json({ hotel: mapPublicHotel(hotel), session: null, categories: categoriesWithItems });
   }
 
   // sessionOnly path — just hotel + table
@@ -114,12 +114,12 @@ export async function GET(
   }
 
   if (hotel.status === "paused" || hotel.status === "suspended") {
-    return NextResponse.json({ error: "paused", hotel: mapHotel(hotel) }, { status: 403 });
+    return NextResponse.json({ error: "paused", hotel: mapPublicHotel(hotel) }, { status: 403 });
   }
 
   let table = tableRes.data as RestaurantTable | null;
   if (!table) {
-    return NextResponse.json({ hotel: mapHotel(hotel), session: null, categories: [] });
+    return NextResponse.json({ hotel: mapPublicHotel(hotel), session: null, categories: [] });
   }
 
   let activeSession = null;
@@ -128,15 +128,15 @@ export async function GET(
       .from("table_sessions").select("*, session_items(*)")
       .eq("id", table.current_session_id).maybeSingle();
     if (sessionWithItems && sessionWithItems.status !== "closed") {
-      activeSession = mapTableSession(sessionWithItems as TableSession, (sessionWithItems.session_items || []) as SessionItem[]);
+      activeSession = sanitizePublicTableSession(mapTableSession(sessionWithItems as TableSession, (sessionWithItems.session_items || []) as SessionItem[]));
     }
   }
 
   if (activeSession) {
     if (activeSession.status === "checkout_initiated" || activeSession.status === "bill_printed") {
-      return NextResponse.json({ error: "checkout", hotel: mapHotel(hotel), session: activeSession, categories: [] });
+      return NextResponse.json({ error: "checkout", hotel: mapPublicHotel(hotel), session: activeSession, categories: [] });
     }
-    return NextResponse.json({ hotel: mapHotel(hotel), session: activeSession, categories: [] });
+    return NextResponse.json({ hotel: mapPublicHotel(hotel), session: activeSession, categories: [] });
   }
-  return NextResponse.json({ hotel: mapHotel(hotel), session: null, categories: [] });
+  return NextResponse.json({ hotel: mapPublicHotel(hotel), session: null, categories: [] });
 }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { verifyQuickServiceOrderCookie } from "@/lib/order-cookie";
 
 export async function POST(
   req: NextRequest,
@@ -13,13 +14,17 @@ export async function POST(
     // Verify session belongs to hotel and is pending payment
     const { data: session, error: sessionErr } = await sb
       .from("table_sessions")
-      .select("id, status")
+      .select("id, status, start_time")
       .eq("id", sessionId)
       .eq("hotel_id", hotelId)
-      .single();
+      .maybeSingle();
       
     if (sessionErr || !session) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
+
+    if (!verifyQuickServiceOrderCookie(req, hotelId, sessionId, session.start_time)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     
     if (session.status !== "payment_pending") {

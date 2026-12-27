@@ -111,11 +111,59 @@ export interface TableSession {
   customer_name?: string | null;
   customer_phone?: string | null;
   checkout_initiated_at?: string | null;
-  order_type?: "dine_in" | "takeaway" | "delivery" | "zomato" | "swiggy";
+  order_type?: "dine_in" | "takeaway" | "delivery" | "zomato" | "swiggy" | "direct";
   customer_address?: string | null;
   delivery_partner_name?: string | null;
   delivery_partner_phone?: string | null;
   external_order_id?: string | null;
+  // Internal server-only payment/cancellation metadata (never exposed by public mappers)
+  razorpay_order_id?: string | null;
+  phonepe_transaction_id?: string | null;
+  expected_payment_amount_paise?: number | null;
+  paid_amount_paise?: number | null;
+  verified_payment_id?: string | null;
+  payment_started_at?: string | null;
+  cancelled_by?: "auto_cleanup" | "staff" | "system" | null;
+}
+
+export type PaymentGatewayType = "razorpay" | "phonepe";
+export type PaymentAttemptStatus =
+  | "initiated"
+  | "authorized"
+  | "captured"
+  | "settled"
+  | "refund_required"
+  | "mismatch_pending"
+  | "resolved"
+  | "failed"
+  | "expired";
+export type PaymentIssueType =
+  | "duplicate_payment"
+  | "underpayment"
+  | "overpayment"
+  | "cancelled_order"
+  | "amount_mismatch";
+
+export interface PaymentAttempt {
+  id: string;
+  hotel_id: string;
+  session_id: string | null;
+  gateway: PaymentGatewayType;
+  gateway_order_id: string;
+  gateway_payment_id: string | null;
+  expected_amount_paise: number;
+  paid_amount_paise: number | null;
+  status: PaymentAttemptStatus;
+  issue_type: PaymentIssueType | null;
+  issue_description: string | null;
+  balance_collected_paise: number | null;
+  balance_collection_method: "Cash" | "UPI" | "Card" | "Waived" | null;
+  resolution_note: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+  settled_at: string | null;
 }
 
 export interface SessionItem {
@@ -242,6 +290,111 @@ export function mapHotel(h: Hotel) {
       phonepe: h.payment_settings.phonepe ? { env: h.payment_settings.phonepe.env } : undefined,
     } : null,
   };
+}
+
+/** Strict allow-list mapper for unauthenticated customer-facing pages and APIs */
+export function mapPublicHotel(h: Hotel) {
+  const plan = (h.plan || "basic").toLowerCase();
+  const rawCust = h.customizations ?? null;
+  let layout = rawCust?.layout || "default";
+  if (plan === "basic") {
+    layout = "default";
+  } else if (plan === "pro") {
+    if (layout !== "default" && layout !== "compact" && layout !== "masonry") {
+      layout = "default";
+    }
+  }
+
+  const customizations = rawCust
+    ? {
+        theme: rawCust.theme,
+        qsTheme: rawCust.qsTheme || "neo_brutalism",
+        qsPrimaryColor: rawCust.qsPrimaryColor,
+        qsBgColor: rawCust.qsBgColor,
+        qsTextColor: rawCust.qsTextColor,
+        qsCardBgColor: rawCust.qsCardBgColor,
+        primaryColor: rawCust.primaryColor,
+        secondaryColor: rawCust.secondaryColor,
+        textColor: rawCust.textColor,
+        fontFamily: rawCust.fontFamily,
+        announcementText: rawCust.announcementText,
+        welcomeMessage: rawCust.welcomeMessage,
+        layout,
+      }
+    : { qsTheme: "neo_brutalism" };
+
+  return {
+    id: h.id,
+    name: h.name,
+    logo: h.logo,
+    plan: h.plan,
+    status: h.status,
+    serviceType: h.service_type || "dine_in",
+    taxRate: Number(h.tax_rate),
+    welcomeAnimationEnabled: h.welcome_animation_enabled ?? true,
+    welcomeAnimationPreset: h.welcome_animation_preset || "elegant",
+    isRepeatingCustomerDiscountEnabled: h.is_repeating_customer_discount_enabled ?? true,
+    upiId: h.upi_id ?? null,
+    customizations,
+    paymentSettings: h.payment_settings
+      ? {
+          active_pg: h.payment_settings.active_pg || "none",
+          razorpay: h.payment_settings.razorpay?.key_id
+            ? { key_id: h.payment_settings.razorpay.key_id }
+            : undefined,
+          phonepe: h.payment_settings.phonepe?.env
+            ? { env: h.payment_settings.phonepe.env }
+            : undefined,
+        }
+      : null,
+  };
+}
+
+/** Public-safe Quick-Service session fields (no customer PII or gateway references) */
+export function mapPublicQuickServiceSession(s: {
+  id: string;
+  status: SessionStatus;
+  order_number: number | null;
+  total: number;
+  payment_method: PaymentMethod | null;
+  start_time: string;
+}) {
+  return {
+    id: s.id,
+    status: s.status,
+    order_number: s.order_number,
+    orderNumber: s.order_number,
+    total: Number(s.total),
+    payment_method: s.payment_method,
+    paymentMethod: s.payment_method,
+    start_time: s.start_time,
+    created_at: s.start_time,
+    createdAt: s.start_time,
+  };
+}
+
+/** Strips customer PII & internal fields from mapped TableSession for public dine-in routes */
+export function sanitizePublicTableSession<T extends Record<string, any>>(session: T) {
+  const {
+    customerName: _customerName,
+    customerPhone: _customerPhone,
+    customerAddress: _customerAddress,
+    deliveryPartnerName: _deliveryPartnerName,
+    deliveryPartnerPhone: _deliveryPartnerPhone,
+    externalOrderId: _externalOrderId,
+    paymentReference: _paymentReference,
+    assignedStaffId: _assignedStaffId,
+    hotel: _hotel,
+    razorpay_order_id: _razorpayOrderId,
+    phonepe_transaction_id: _phonepeTxnId,
+    expected_payment_amount_paise: _expectedPaymentPaise,
+    paid_amount_paise: _paidAmountPaise,
+    verified_payment_id: _verifiedPaymentId,
+    payment_started_at: _paymentStartedAt,
+    cancelled_by: _cancelledBy,
+    ...safeSession
+  } = session;
+  return safeSession;
 }
 
 export function mapSessionItem(i: any) {

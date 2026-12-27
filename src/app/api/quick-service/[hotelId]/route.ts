@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { mapHotel, mapMenuItem } from "@/lib/types";
+import { mapPublicHotel, mapMenuItem } from "@/lib/types";
 import type { Hotel, MenuCategory, MenuItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +24,7 @@ export async function GET(
   }
 
   if (hotel.status === "paused" || hotel.status === "suspended") {
-    return NextResponse.json({ error: "paused", hotel: mapHotel(hotel) }, { status: 403 });
+    return NextResponse.json({ error: "paused", hotel: mapPublicHotel(hotel) }, { status: 403 });
   }
 
   // Cryptographic Anti-Tampering Check
@@ -52,5 +52,5 @@ export async function GET(
 
   // For Quick Service, we don't return an active session here.
   // The client will create a draft session when needed, or manage cart locally.
-  return NextResponse.json({ hotel: mapHotel(hotel), categories: categoriesWithItems });
+  return NextResponse.json({ hotel: mapPublicHotel(hotel), categories: categoriesWithItems });
 }

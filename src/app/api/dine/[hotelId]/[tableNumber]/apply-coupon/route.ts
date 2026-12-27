@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recalculateSessionTotals } from "@/lib/session-service";
 import { verifyTableSignature } from "@/lib/crypto";
+import { sanitizePublicTableSession } from "@/lib/types";
 
 export async function POST(
   req: NextRequest,
@@ -69,6 +70,9 @@ export async function POST(
       const session = sessionRes.data;
       if (!session) return NextResponse.json({ error: "Session not found" }, { status: 404 });
       if (session.status === "closed") return NextResponse.json({ error: "Session is already closed" }, { status: 400 });
+      if (session.verified_payment_id || (session.paid_amount_paise ?? 0) > 0) {
+        return NextResponse.json({ error: "Cannot change coupon after online payment has been recorded." }, { status: 409 });
+      }
 
       if (hotel.plan.toLowerCase() === "basic") {
         return NextResponse.json({ error: "Coupons are not enabled on this plan." }, { status: 403 });
@@ -92,12 +96,19 @@ export async function POST(
       if (updateErr) throw updateErr;
 
       const updated = await recalculateSessionTotals(sessionId);
-      return NextResponse.json(updated);
+      return NextResponse.json(sanitizePublicTableSession(updated));
     } else {
       // Removing coupon — just need session
-      const { data: session } = await sb.from("table_sessions").select("status").eq("id", sessionId).maybeSingle();
+      const { data: session } = await sb
+        .from("table_sessions")
+        .select("status, verified_payment_id, paid_amount_paise")
+        .eq("id", sessionId)
+        .maybeSingle();
       if (!session) return NextResponse.json({ error: "Session not found" }, { status: 404 });
       if (session.status === "closed") return NextResponse.json({ error: "Session is already closed" }, { status: 400 });
+      if (session.verified_payment_id || (session.paid_amount_paise ?? 0) > 0) {
+        return NextResponse.json({ error: "Cannot change coupon after online payment has been recorded." }, { status: 409 });
+      }
 
       const { error: updateErr } = await sb
         .from("table_sessions")
@@ -107,7 +118,7 @@ export async function POST(
       if (updateErr) throw updateErr;
 
       const updated = await recalculateSessionTotals(sessionId);
-      return NextResponse.json(updated);
+      return NextResponse.json(sanitizePublicTableSession(updated));
     }
   } catch (e) {
     return NextResponse.json(

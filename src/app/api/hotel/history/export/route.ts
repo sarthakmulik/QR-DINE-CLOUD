@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapTableSession } from "@/lib/types";
 import type { SessionItem, TableSession } from "@/lib/types";
@@ -15,7 +15,7 @@ function escapeCSV(val: any): string {
 
 export async function GET(req: NextRequest) {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     const sb = createAdminClient();
 
     // Verify plan access
@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
   } catch (err: any) {
     return NextResponse.json(
       { error: err.message || "Unauthorized" },
-      { status: 500 }
+      { status: getAuthErrorStatus(err) }
     );
   }
 }

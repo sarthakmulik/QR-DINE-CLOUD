@@ -1,13 +1,13 @@
 export const dynamic = "force-dynamic";
 import bcrypt from "bcryptjs";
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAudit } from "@/lib/audit";
 
 export async function GET() {
   try {
-    const { hotelId, hotelPlan } = await requireHotelAccess();
+    const { hotelId, hotelPlan } = await requireHotelOwner();
     const sb = createAdminClient();
 
     // Check staff access from plan (no extra DB query needed)
@@ -56,13 +56,16 @@ export async function GET() {
 
     return NextResponse.json(staffWithMetrics);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { error: err.message || "Unauthorized" },
+      { status: getAuthErrorStatus(err, 401) }
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const { hotelId, hotelPlan, user } = await requireHotelAccess();
+    const { hotelId, hotelPlan, user } = await requireHotelOwner();
     const body = await req.json();
 
     const { name, role, email, password, salary_type, salary_amount } = body;
@@ -173,6 +176,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(staff);
   } catch (err: any) {
+    if (isAuthError(err)) {
+      return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
+    }
     return NextResponse.json({ error: err.message || "Server error" }, { status: 500 });
   }
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireHotelAccess } from "@/lib/auth";
+import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assignOrderNumber } from "@/lib/session-service";
 
@@ -8,7 +8,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { hotelId } = await requireHotelAccess();
+    const { hotelId } = await requireHotelOwner();
     const { id: sessionId } = await params;
 
     const sb = createAdminClient();
@@ -49,6 +49,6 @@ export async function POST(
     return NextResponse.json({ success: true });
   } catch (err: any) {
     console.error("Confirm payment error:", err);
-    return NextResponse.json({ error: err.message || "Failed to confirm payment" }, { status: 500 });
+    return NextResponse.json({ error: err.message || "Failed to confirm payment" }, { status: getAuthErrorStatus(err, 500) });
   }
 }
