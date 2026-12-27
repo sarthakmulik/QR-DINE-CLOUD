@@ -3,7 +3,7 @@
 
 import React, { useState, useEffect, use, useRef, useMemo, useDeferredValue } from "react";
 // Script import removed — Razorpay is loaded dynamically via document.createElement
-import { Plus, Minus, Search, ShoppingBag, ArrowLeft, ArrowRight, ShieldCheck, Smartphone, Banknote, CreditCard, Loader2, XCircle, Sparkles, X } from "lucide-react";
+import { Plus, Minus, Search, ShoppingBag, ArrowLeft, ArrowRight, ShieldCheck, Smartphone, Banknote, CreditCard, Loader2, XCircle, Sparkles, X, AlertCircle } from "lucide-react";
 import QRCode from "qrcode";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
@@ -12,7 +12,7 @@ import type { Hotel, MenuCategory, MenuItem, TableSession } from "@/lib/types";
 import { createClient } from "@/lib/supabase/client";
 import { WelcomeAnimation } from "@/components/ui/WelcomeAnimation";
 import { qsThemes } from "@/lib/qs-themes";
-import { hexToRgb } from "@/lib/theme";
+import { hexToRgbString, getContrastTextColor, ensureAccessibleForeground } from "@/lib/theme";
 
 type MappedMenuItem = {
   id: string;
@@ -49,31 +49,47 @@ export default function QuickServiceClient({
 }) {
   const { hotelId } = use(params);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [uiError, setUiError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [hotel, setHotel] = useState<Partial<Hotel> | null>(initialHotel || null);
   const [categories, setCategories] = useState<CategoryWithItems[]>([]);
-  // 1. Add cart initialization from localStorage
-  const [cart, setCart] = useState<CartItem[]>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const stored = localStorage.getItem(`qr_dine_qs_cart_${hotelId}`);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          // Check expiry (2 hours)
-          if (parsed.expiry && parsed.expiry > Date.now()) {
-            return parsed.cart || [];
-          } else {
-            localStorage.removeItem(`qr_dine_qs_cart_${hotelId}`);
-          }
-        }
-      } catch (e) {
-        console.error("Cart restore error:", e);
-      }
-    }
-    return [];
-  });
-  
-  // 2. Add effect to save cart to localStorage whenever it changes
+  const [selectedItem, setSelectedItem] = useState<MappedMenuItem | null>(null);
+  // Hydrate cart cleanly after mount to prevent SSR hydration mismatch while preserving key/TTL
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const cartHydratedRef = useRef(false);
+
+  const showUiError = (msg: string) => {
+    setUiError(msg);
+  };
+
   useEffect(() => {
+    if (!uiError) return;
+    const t = setTimeout(() => setUiError(null), 5000);
+    return () => clearTimeout(t);
+  }, [uiError]);
+
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem(`qr_dine_qs_cart_${hotelId}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed.expiry && parsed.expiry > Date.now()) {
+          setCart(parsed.cart || []);
+        } else {
+          localStorage.removeItem(`qr_dine_qs_cart_${hotelId}`);
+        }
+      }
+    } catch (e) {
+      console.error("Cart restore error:", e);
+    } finally {
+      cartHydratedRef.current = true;
+    }
+  }, [hotelId]);
+
+  // Save cart to localStorage whenever it changes after initial hydration
+  useEffect(() => {
+    if (!cartHydratedRef.current) return;
     if (cart.length > 0) {
       localStorage.setItem(`qr_dine_qs_cart_${hotelId}`, JSON.stringify({
         cart,
@@ -152,6 +168,7 @@ export default function QuickServiceClient({
 
   useEffect(() => {
     async function load() {
+      setLoadError(null);
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const sessionIdParam = urlParams.get("session");
@@ -175,7 +192,7 @@ export default function QuickServiceClient({
             });
           }
         } else {
-          alert(data.error);
+          setLoadError(data.error || "Unable to load menu right now.");
         }
 
         let sessionsToRestore: string[] = [];
@@ -229,12 +246,13 @@ export default function QuickServiceClient({
         }
       } catch (err) {
         console.error(err);
+        setLoadError("Network error while loading menu. Please try again.");
       } finally {
         setLoading(false);
       }
     }
     load();
-  }, [hotelId, token]);
+  }, [hotelId, token, reloadNonce]);
 
   // Keep the ref in sync with state so the polling callback always sees latest
   useEffect(() => {
@@ -364,7 +382,7 @@ export default function QuickServiceClient({
       const initData = await initRes.json();
       
       if (!initRes.ok) {
-        alert(initData.error || "Failed to initiate payment");
+        showUiError(initData.error || "Failed to initiate payment");
         // Reset processing since there's nothing more to do
         setIsProcessing(false);
       } else {
@@ -425,7 +443,7 @@ export default function QuickServiceClient({
                 }
               } catch (err: any) {
                 console.error("Verification error:", err);
-                alert(err.message || "Payment verification failed. If money was deducted, please contact the counter.");
+                showUiError(err.message || "Payment verification failed. If money was deducted, please contact the counter.");
               } finally {
                 setIsVerifying(false);
               }
@@ -452,7 +470,7 @@ export default function QuickServiceClient({
           const rzp = new (window as any).Razorpay(options);
           rzp.on("payment.failed", function (response: any) {
             setIsProcessing(false);
-            alert(response.error.description || "Payment failed!");
+            showUiError(response.error.description || "Payment failed!");
           });
           // NOTE: Do NOT call setIsProcessing(false) here - the modal is still open.
           // isProcessing will be reset in ondismiss, handler, or payment.failed.
@@ -472,7 +490,7 @@ export default function QuickServiceClient({
         }
       } catch (err) {
       console.error(err);
-      alert("Payment gateway error. Please try again.");
+      showUiError("Payment gateway error. Please try again.");
       setIsProcessing(false);
     }
     // Only reaches here for non-Razorpay / non-PhonePe paths
@@ -480,7 +498,11 @@ export default function QuickServiceClient({
   }
 
   async function handleConfirmOrder() {
-    if (!paymentMethod) return alert("Please select a payment method");
+    if (!paymentMethod) {
+      showUiError("Please select a payment method");
+      return;
+    }
+    if (isProcessing) return;
     setIsProcessing(true);
     try {
       const res = await fetch(`/api/quick-service/${hotelId}/order`, {
@@ -494,7 +516,7 @@ export default function QuickServiceClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error);
+        showUiError(data.error || "Unable to place order.");
         return;
       }
       
@@ -516,7 +538,7 @@ export default function QuickServiceClient({
         await triggerOnlinePayment(session);
       }
     } catch (err) {
-      alert("Failed to place order. Please try again.");
+      showUiError("Failed to place order. Please try again.");
     } finally {
       setIsProcessing(false);
     }
@@ -533,53 +555,161 @@ export default function QuickServiceClient({
     }
   }, [initialHotel]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (nativePaymentData) setNativePaymentData(null);
+      else if (selectedItem) setSelectedItem(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [nativePaymentData, selectedItem]);
+
   if (showWelcome && initialHotel) {
     const preset = (initialHotel as any)?.welcomeAnimationPreset ?? initialHotel?.welcome_animation_preset ?? "elegant";
     return <WelcomeAnimation restaurantName={initialHotel.name || "Restaurant"} preset={preset as any} onComplete={() => setShowWelcome(false)} />;
   }
 
   const qsTheme = hotel?.customizations?.qsTheme || "neo_brutalism";
+  const t = qsThemes[qsTheme as keyof typeof qsThemes] || qsThemes.neo_brutalism;
 
-  // Compute CSS variables for custom colors
+  const customPrimary = hotel?.customizations?.qsPrimaryColor;
+  const customCardBg = hotel?.customizations?.qsCardBgColor || hotel?.customizations?.qsBgColor || (t.isDark ? "#18143a" : "#ffffff");
+  const customPriceColor = customPrimary
+    ? ensureAccessibleForeground(customPrimary, customCardBg, 4.5)
+    : undefined;
+  const customOnPrimary = customPrimary ? getContrastTextColor(customPrimary) : undefined;
+
+  // Compute CSS variables for custom colors without overriding theme contrast safety
   const qsStyleVars = {
-    ...(hotel?.customizations?.qsPrimaryColor && { "--qs-primary": hotel.customizations.qsPrimaryColor }),
+    ...(customPrimary && { "--qs-primary": customPrimary }),
+    ...(customPriceColor && { "--qs-price": customPriceColor }),
+    ...(customOnPrimary && { "--qs-on-primary": customOnPrimary }),
     ...(hotel?.customizations?.qsBgColor && { "--qs-bg": hotel.customizations.qsBgColor }),
     ...(hotel?.customizations?.qsTextColor && { "--qs-text": hotel.customizations.qsTextColor }),
     ...(hotel?.customizations?.qsCardBgColor && { "--qs-card-bg": hotel.customizations.qsCardBgColor }),
-    "--brand-rgb": hexToRgb(hotel?.customizations?.primaryColor || "#ff7b00")
+    "--brand-rgb": hexToRgbString(hotel?.customizations?.primaryColor || "#c2410c")
   } as React.CSSProperties;
 
-  const t = qsThemes[qsTheme as keyof typeof qsThemes] || qsThemes.bento;
+  const renderErrorBanner = () => {
+    if (!uiError) return null;
+    return (
+      <div
+        role="alert"
+        className="fixed top-4 inset-x-0 px-4 z-[120] pointer-events-none"
+      >
+        <div className="max-w-md mx-auto bg-red-700 text-white px-4 py-3 rounded-2xl shadow-xl border border-white/20 flex items-center justify-between gap-3 pointer-events-auto">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertCircle className="w-5 h-5 flex-shrink-0" />
+            <span className="text-sm font-semibold leading-snug">{uiError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUiError(null)}
+            aria-label="Dismiss error"
+            className="w-11 h-11 rounded-full flex items-center justify-center hover:bg-white/15 flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderNativePaymentOverlay = () => {
+    if (!nativePaymentData) return null;
+    return (
+      <div
+        className="fixed inset-0 z-[100] bg-black/70 flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Scan and Pay UPI QR"
+      >
+        <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl relative flex flex-col items-center text-center space-y-4">
+          <button
+            type="button"
+            onClick={() => {
+              setNativePaymentData(null);
+              setIsProcessing(false);
+            }}
+            aria-label="Close UPI payment dialog"
+            className="absolute top-3 right-3 w-11 h-11 rounded-full flex items-center justify-center text-gray-700 hover:bg-gray-100 hover:text-gray-950 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          <div className="w-16 h-16 bg-orange-100 rounded-full flex items-center justify-center mb-1">
+            <Smartphone className="w-8 h-8 text-orange-700" />
+          </div>
+
+          <h2 className="text-xl font-extrabold text-gray-950 tracking-tight">Scan &amp; Pay</h2>
+          <p className="text-sm text-gray-700 font-medium pb-1 leading-relaxed">
+            Scan the QR code below using any UPI app like GPay, PhonePe, or Paytm.
+          </p>
+
+          {qrImageUrl ? (
+            <div className="p-3 bg-white border-2 border-gray-200 rounded-2xl shadow-sm">
+              <img src={qrImageUrl} alt="UPI QR Code" className="w-48 h-48 rounded-xl object-contain" />
+            </div>
+          ) : (
+            <div className="w-48 h-48 bg-gray-50 rounded-2xl flex items-center justify-center border-2 border-gray-200 border-dashed">
+              <Loader2 className="w-8 h-8 animate-spin text-orange-600" />
+            </div>
+          )}
+
+          <div className="pt-2 w-full space-y-2">
+            <a
+              href={nativePaymentData.qr_data}
+              className="w-full min-h-[52px] h-14 bg-gray-900 hover:bg-gray-800 text-white rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+            >
+              <Sparkles className="w-5 h-5" /> Open UPI App (Mobile)
+            </a>
+          </div>
+
+          <div className="flex items-center justify-center gap-2 pt-2 text-sm text-gray-700 font-medium">
+            <Loader2 className="w-4 h-4 animate-spin text-orange-600" />
+            Waiting for payment confirmation...
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   if (activeOrders.length > 0 && !showMenuWhileTracking) {
     // Show order tracking screen
     return (
-      <div className={`min-h-[100dvh] flex flex-col font-sans transition-colors duration-500 ${t.appBg}`} style={qsStyleVars}>
+      <div className={`min-h-[100dvh] flex flex-col font-sans transition-colors ${t.appBg}`} style={qsStyleVars}>
+        {renderErrorBanner()}
         <header className={`sticky top-0 z-40 shadow-sm pt-safe px-4 py-4 text-center ${t.header}`}>
           <h1 className={`font-black text-xl tracking-tight ${t.textMain}`}>{hotel?.name}</h1>
-          <p className="text-xs text-slate-500 font-medium tracking-widest uppercase mt-0.5">{mode === 'takeaway' ? 'Takeaway Order' : 'Quick Service'}</p>
+          <p className={`text-xs font-bold tracking-widest uppercase mt-0.5 ${t.textSub}`}>{mode === 'takeaway' ? 'Takeaway Order' : 'Quick Service'}</p>
         </header>
         
-        <main className="flex-1 overflow-y-auto p-6 flex flex-col items-center gap-6 pb-24 scroll-smooth">
+        <main className="flex-1 overflow-y-auto p-5 flex flex-col items-center gap-6 pb-24 scroll-smooth">
           {activeOrders.map((activeOrder) => {
             const isReady = activeOrder.status === "ready_for_pickup";
             const isClosed = activeOrder.status === "closed";
 
             return (
-              <div key={activeOrder.id} className={`p-8 w-full max-w-md relative overflow-hidden text-center shrink-0 shadow-sm border border-black/5 ${t.card}`}>
+              <div key={activeOrder.id} className={`p-6 w-full max-w-md relative overflow-hidden text-center shrink-0 ${t.card}`}>
                 <h2 className={`text-xs font-bold uppercase tracking-widest mb-1 ${t.textSub}`}>Order Number</h2>
-                <div className={`text-6xl font-black mb-10 tracking-tighter ${t.textMain}`}>
+                <div className={`text-5xl font-black mb-4 tracking-tighter ${t.textMain}`}>
                   #{(activeOrder as any).orderNumber || activeOrder.order_number || activeOrder.id.split('-')[0].toUpperCase()}
                 </div>
+                {Number(activeOrder.total) > 0 && (
+                  <p className={`text-sm font-bold mb-6 ${t.textSub}`}>
+                    Order Total: <span className={`font-black ${t.priceText}`}>{formatINR(Number(activeOrder.total))}</span>
+                  </p>
+                )}
 
             {isClosed ? (
-              <div className="text-emerald-500 animate-success-pop flex flex-col items-center">
-                <div className="w-24 h-24 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mb-6 shadow-[0_0_40px_rgba(16,185,129,0.3)]">
-                  <ShieldCheck className="w-12 h-12" />
+              <div className="flex flex-col items-center">
+                <div className="w-20 h-20 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center mb-5">
+                  <ShieldCheck className="w-10 h-10" />
                 </div>
-                <h3 className={`text-3xl font-black tracking-tight ${t.textMain}`}>Order Complete</h3>
-                <p className="text-slate-500 mt-3 text-lg font-medium">Thank you for dining with us!</p>
-                <Button className={`mt-8 w-full h-14 text-lg transition-all active:scale-[0.98] ${t.btnPrimary}`} onClick={() => {
+                <h3 className={`text-2xl font-black tracking-tight ${t.textMain}`}>Order Complete</h3>
+                <p className={`mt-2 text-base font-medium ${t.textSub}`}>Thank you for dining with us!</p>
+                <Button className={`mt-6 w-full min-h-[52px] text-base transition-colors ${t.btnPrimary}`} onClick={() => {
                   const newOrders = activeOrders.filter(o => o.id !== activeOrder.id);
                   setActiveOrders(newOrders);
                   if (newOrders.length > 0) {
@@ -591,25 +721,21 @@ export default function QuickServiceClient({
                 }}>Dismiss</Button>
               </div>
             ) : isReady ? (
-              <div className="text-brand-600 flex flex-col items-center">
-                <div className="relative w-32 h-32 mb-8 flex items-center justify-center">
-                  <div className="absolute inset-0 bg-brand-500 rounded-full animate-ripple-glow opacity-20"></div>
-                  <div className="absolute inset-4 bg-brand-500 rounded-full animate-pulse-glow-filter opacity-40"></div>
-                  <div className="relative z-10 w-20 h-20 bg-brand-600 text-white rounded-full flex items-center justify-center shadow-xl animate-success-pop">
-                    <ShoppingBag className="w-10 h-10 animate-float-smooth" />
-                  </div>
+              <div className="flex flex-col items-center">
+                <div className="w-20 h-20 bg-emerald-600 text-white rounded-full flex items-center justify-center mb-5 shadow-lg">
+                  <ShoppingBag className="w-10 h-10" />
                 </div>
-                <h3 className={`text-3xl font-black tracking-tight mb-2 ${t.textMain}`}>Ready for Pickup!</h3>
-                <p className="text-slate-500 text-lg font-medium leading-relaxed">Your order is hot and ready. Please collect it from the counter.</p>
+                <h3 className={`text-2xl font-black tracking-tight mb-2 ${t.textMain}`}>Ready for Pickup!</h3>
+                <p className={`text-base font-medium leading-relaxed ${t.textSub}`}>Your order is hot and ready. Please collect it from the counter.</p>
               </div>
             ) : activeOrder.status === "cancelled" ? (
-              <div className="flex flex-col items-center animate-fade-in">
-                <div className="w-24 h-24 bg-red-50 text-red-500 rounded-full flex items-center justify-center mb-6">
-                  <XCircle className="w-12 h-12" />
+              <div className="flex flex-col items-center">
+                <div className="w-20 h-20 bg-red-100 text-red-700 rounded-full flex items-center justify-center mb-5">
+                  <XCircle className="w-10 h-10" />
                 </div>
-                <h3 className={`text-3xl font-black tracking-tight mb-3 ${t.textMain}`}>Order Cancelled</h3>
-                <p className="text-slate-500 text-lg font-medium leading-relaxed mb-6">Your order was cancelled automatically. Please place a new order.</p>
-                <Button className={`w-full h-14 text-lg transition-all active:scale-[0.98] ${t.btnPrimary}`} onClick={() => {
+                <h3 className={`text-2xl font-black tracking-tight mb-2 ${t.textMain}`}>Order Cancelled</h3>
+                <p className={`text-base font-medium leading-relaxed mb-6 ${t.textSub}`}>Your order was cancelled automatically. Please place a new order.</p>
+                <Button className={`w-full min-h-[52px] text-base transition-colors ${t.btnPrimary}`} onClick={() => {
                   const newOrders = activeOrders.filter(o => o.id !== activeOrder.id);
                   setActiveOrders(newOrders);
                   if (newOrders.length > 0) {
@@ -621,52 +747,45 @@ export default function QuickServiceClient({
                 }}>Dismiss</Button>
               </div>
             ) : activeOrder.status === "payment_pending" ? (
-              <div className="flex flex-col items-center w-full animate-fade-in">
+              <div className="flex flex-col items-center w-full">
                 {(hotel as any)?.paymentSettings?.active_pg && (hotel as any).paymentSettings.active_pg !== "none" && ((activeOrder as any).paymentMethod === "UPI" || activeOrder.payment_method === "UPI" || (activeOrder as any).paymentMethod === "Card" || activeOrder.payment_method === "Card") ? (
                   <>
-                    <div className="w-20 h-20 bg-brand-50 text-brand-600 rounded-full flex items-center justify-center mb-6">
-                      <Banknote className="w-10 h-10" />
+                    <div className="w-16 h-16 bg-amber-100 text-amber-800 rounded-full flex items-center justify-center mb-4">
+                      <Banknote className="w-8 h-8" />
                     </div>
                     <h3 className={`text-2xl font-black tracking-tight mb-2 ${t.textMain}`}>Complete Payment</h3>
-                    <p className="text-slate-500 font-medium mb-8">Please complete your payment to send the order to the kitchen.</p>
+                    <p className={`text-sm font-medium mb-6 ${t.textSub}`}>Please complete your payment to send the order to the kitchen.</p>
                     
                     {isProcessing || isVerifying ? (
-                      <div className="w-full flex flex-col items-center justify-center p-6 bg-slate-50 rounded-2xl border border-slate-100 dark:border-zinc-800/50">
-                        <div className="w-12 h-12 relative mb-4">
-                          <div className="absolute inset-0 rounded-full border-4 border-brand-200"></div>
-                          <div className="absolute inset-0 rounded-full border-4 border-brand-600 border-t-transparent animate-orbit"></div>
-                        </div>
-                        <p className="font-bold text-slate-700 animate-pulse">
+                      <div className={`w-full flex flex-col items-center justify-center p-6 ${t.trackingPanel}`}>
+                        <Loader2 className="w-10 h-10 animate-spin mb-3" />
+                        <p className={`font-bold text-sm ${t.textMain}`}>
                           {isVerifying ? "Verifying Payment securely..." : "Connecting to Secure Gateway..."}
                         </p>
                       </div>
                     ) : (
-                      <button 
-                        onClick={() => triggerOnlinePayment(activeOrder)} 
-                        className={`w-full relative group overflow-hidden h-16 transition-all active:scale-[0.98] ${t.btnPrimary}`}
+                      <button
+                        type="button"
+                        onClick={() => triggerOnlinePayment(activeOrder)}
+                        disabled={isProcessing || isVerifying}
+                        className={`w-full min-h-[56px] flex items-center justify-center gap-2 text-base transition-colors active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed ${t.btnPrimary}`}
                       >
-                        <div className="absolute inset-0 bg-white/20 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
-                        <span className="relative z-10 text-lg flex items-center justify-center gap-2">
-                          Pay {formatINR(activeOrder.total)} Online Now
-                          <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-                        </span>
+                        <span>Pay {formatINR(activeOrder.total)} Online Now</span>
+                        <ArrowRight className="w-5 h-5" />
                       </button>
                     )}
                   </>
                 ) : ((activeOrder as any).paymentMethod === "UPI" || activeOrder.payment_method === "UPI") && (hotel as any)?.upiId ? (
                   <>
                     <h3 className={`text-2xl font-black tracking-tight mb-4 ${t.textMain}`}>Scan to Pay</h3>
-                    <div className="bg-white dark:bg-[#16161A] p-5 rounded-3xl shadow-sm border-2 border-slate-100 dark:border-zinc-800/50 inline-block mb-6 relative group">
-                      <div className="absolute inset-0 bg-brand-500 blur-xl opacity-0 group-hover:opacity-10 transition-opacity duration-500 rounded-3xl"></div>
-                      <img src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(`upi://pay?pa=${(hotel as any).upiId}&pn=${hotel?.name}&am=${activeOrder.total}&cu=INR`)}`} alt="UPI QR" className="w-48 h-48 relative z-10" />
+                    <div className="bg-white p-4 rounded-2xl shadow-sm border-2 border-slate-200 inline-block mb-5">
+                      <img src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(`upi://pay?pa=${(hotel as any).upiId}&pn=${hotel?.name}&am=${activeOrder.total}&cu=INR`)}`} alt="UPI QR" className="w-48 h-48" />
                     </div>
-                    <p className="text-slate-500 mb-8 font-semibold text-lg">Pay <span className="text-slate-800 font-bold">{formatINR(activeOrder.total)}</span> via any UPI App</p>
-                    {/* FIX: per-order paid state — previously a global boolean that would
-                        show "Awaiting Verification" on ALL orders when any one was marked. */}
+                    <p className={`mb-6 font-semibold text-base ${t.textSub}`}>Pay <span className={`font-black ${t.textMain}`}>{formatINR(activeOrder.total)}</span> via any UPI App</p>
                     {markedPaidOrders.has(activeOrder.id) ? (
-                      <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl text-amber-800 animate-fade-in">
+                      <div className="bg-amber-50 border border-amber-300 p-4 rounded-xl text-amber-900 w-full">
                         <div className="flex justify-center mb-2">
-                          <div className="w-8 h-8 rounded-full border-4 border-amber-300 border-t-amber-600 animate-spin"></div>
+                          <Loader2 className="w-7 h-7 animate-spin text-amber-700" />
                         </div>
                         <p className="font-bold">Awaiting Counter Verification</p>
                         <p className="text-sm mt-1">We are verifying your payment. Please wait...</p>
@@ -677,39 +796,37 @@ export default function QuickServiceClient({
                         try {
                           const res = await fetch(`/api/quick-service/${hotelId}/order/${activeOrder.id}/mark-paid`, { method: "POST" });
                           if (res.ok) {
-                            // Mark only THIS order, not all orders
                             setMarkedPaidOrders(prev => new Set(prev).add(activeOrder.id));
                           } else {
-                            alert((await res.json()).error);
+                            showUiError((await res.json()).error || "Failed to update payment status");
                           }
+                        } catch {
+                          showUiError("Network error while updating payment status");
                         } finally {
                           setIsProcessing(false);
                         }
-                      }} disabled={isProcessing} className="w-full h-14 text-lg bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-transform active:scale-[0.98]">
+                      }} disabled={isProcessing} className="w-full min-h-[52px] text-base bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold transition-colors active:scale-95">
                         {isProcessing ? <><Loader2 className="w-5 h-5 animate-spin mr-2" /> Verifying...</> : "I have paid successfully"}
                       </Button>
                     )}
                   </>
                 ) : (
                   <>
-                    <div className="w-20 h-20 bg-amber-50 text-amber-500 rounded-full flex items-center justify-center mb-6 animate-pulse">
-                      <Banknote className="w-10 h-10" />
+                    <div className="w-16 h-16 bg-amber-100 text-amber-800 rounded-full flex items-center justify-center mb-4">
+                      <Banknote className="w-8 h-8" />
                     </div>
-                    <h3 className={`text-2xl font-black tracking-tight mb-3 ${t.textMain}`}>Awaiting Payment</h3>
-                    <p className="text-slate-500 font-medium text-lg leading-relaxed">Please pay <strong className="text-slate-800">{formatINR(activeOrder.total)}</strong> in cash at the counter to start cooking.</p>
+                    <h3 className={`text-2xl font-black tracking-tight mb-2 ${t.textMain}`}>Awaiting Payment</h3>
+                    <p className={`font-medium text-base leading-relaxed ${t.textSub}`}>Please pay <strong className={t.textMain}>{formatINR(activeOrder.total)}</strong> in cash at the counter to start cooking.</p>
                   </>
                 )}
               </div>
             ) : (
               <div className="flex flex-col items-center">
-                <div className="relative w-32 h-32 mb-8 flex items-center justify-center">
-                  <div className="absolute inset-0 border-4 border-brand-100 rounded-full"></div>
-                  <div className="absolute inset-0 border-4 border-brand-500 border-t-transparent rounded-full animate-orbit"></div>
-                  <div className="absolute inset-2 bg-brand-50 rounded-full animate-pulse opacity-50"></div>
-                  <Loader2 className="w-10 h-10 text-brand-600 animate-spin relative z-10" />
+                <div className={`w-20 h-20 mb-5 rounded-full flex items-center justify-center ${t.trackingPanel}`}>
+                  <Loader2 className="w-9 h-9 animate-spin" />
                 </div>
-                <h3 className={`text-3xl font-black tracking-tight mb-3 ${t.textMain}`}>Cooking...</h3>
-                <p className="text-slate-500 text-lg font-medium leading-relaxed">Your order has been sent to the kitchen. We will notify you here when it&apos;s ready.</p>
+                <h3 className={`text-2xl font-black tracking-tight mb-2 ${t.textMain}`}>Cooking...</h3>
+                <p className={`text-base font-medium leading-relaxed ${t.textSub}`}>Your order has been sent to the kitchen. We will notify you here when it&apos;s ready.</p>
               </div>
             )}
             </div>
@@ -721,89 +838,127 @@ export default function QuickServiceClient({
               <Button 
                 onClick={() => setShowMenuWhileTracking(true)}
                 variant="secondary"
-                className={`w-full h-14 text-lg font-bold border-2 transition-all active:scale-[0.98] text-brand-600 border-brand-200 hover:bg-brand-50`}
+                className={`w-full min-h-[52px] text-base font-bold transition-colors ${t.btnAction}`}
               >
                 Buy Something More
               </Button>
             </div>
           )}
         </main>
+        {renderNativePaymentOverlay()}
       </div>
     );
   }
 
-
-  
+  const cartItemCount = cart.reduce((s, i) => s + i.quantity, 0);
+  const bottomBarVisible = cart.length > 0 || (activeOrders.length > 0 && showMenuWhileTracking);
 
   return (
     <>
-      <div className={`min-h-[100dvh] flex flex-col relative animate-fade-in pb-safe selection:bg-brand-500 selection:text-white ${t.appBg}`} style={qsStyleVars}>
+      <div className={`min-h-[100dvh] flex flex-col relative pb-safe ${t.appBg}`} style={qsStyleVars}>
+      {renderErrorBanner()}
       <header className={`sticky top-0 z-40 shadow-sm pt-safe ${t.header}`}>
-        <div className="px-5 py-4 flex items-center justify-between">
-          <div className="flex flex-col">
-            <h1 className={`font-black text-2xl tracking-tight leading-none ${t.textMain}`}>{hotel?.name}</h1>
-            <p className="text-[11px] text-brand-500 font-bold uppercase tracking-widest mt-1">{mode === 'takeaway' ? 'Takeaway Order' : 'Quick Service'}</p>
+        <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+          <div className="flex flex-col min-w-0">
+            <h1 className={`font-black text-xl tracking-tight leading-tight truncate ${t.textMain}`}>{hotel?.name}</h1>
+            <p className={`text-xs font-bold uppercase tracking-widest mt-0.5 ${t.textSub}`}>{mode === 'takeaway' ? 'Takeaway Order' : 'Quick Service'}</p>
           </div>
           {hotel?.logo && (
-            <img src={hotel.logo} alt="Logo" className="h-10 w-10 rounded-full object-cover shadow-sm ring-1 ring-black/5" />
+            <img src={hotel.logo} alt="" className="h-10 w-10 rounded-full object-cover shadow-sm ring-1 ring-black/10 flex-shrink-0" />
           )}
         </div>
 
-        <div className="px-5 pb-4">
-          <div className={`relative group flex items-center transition-all overflow-hidden px-4 ${t.searchWrap}`}>
-            <Search className="text-slate-400 group-focus-within:text-brand-500 transition-colors flex-shrink-0" size={18} />
+        <div className="px-4 pb-3">
+          <div className={`relative flex items-center overflow-hidden pl-4 pr-1 ${t.searchWrap}`}>
+            <Search className={`flex-shrink-0 ${t.searchIcon}`} size={18} />
             <input
               type="text"
+              aria-label="Search menu items"
               placeholder="Search delicious food..."
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
-                // FIX: Reset category filter when user starts typing so the
-                // search isn't silently scoped to the active category.
                 if (e.target.value && activeCategory !== "all") {
                   setActiveCategory("all");
                 }
               }}
-              className={`w-full py-3.5 pl-3 pr-2 text-sm focus:outline-none transition-all ${t.searchInput}`}
+              className={`w-full py-2.5 min-h-[44px] pl-3 pr-2 text-base focus:outline-none ${t.searchInput}`}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear search"
+                className={`w-11 h-11 flex items-center justify-center rounded-full flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${t.searchIcon}`}
+              >
+                <X size={18} />
+              </button>
+            )}
           </div>
         </div>
 
-        {categories.length > 0 && !searchQuery && (
-          <div className="overflow-x-auto hide-scrollbar px-5 pb-4 flex gap-2.5 scroll-smooth">
+        {categories.length > 0 && (
+          <div className="overflow-x-auto scrollbar-none px-4 pb-3 flex gap-2 scroll-smooth">
             <button
-              onClick={() => setActiveCategory("all")}
-              className={`whitespace-nowrap px-5 py-2 text-sm transition-all active:scale-95 ${activeCategory === "all" ? t.pillActive : t.pillInactive}`}
+              type="button"
+              onClick={() => {
+                if (searchQuery) setSearchQuery("");
+                setActiveCategory("all");
+              }}
+              aria-current={!searchQuery && activeCategory === "all" ? "true" : undefined}
+              className={`min-h-[44px] whitespace-nowrap px-4 py-2 text-xs sm:text-sm transition-colors flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${!searchQuery && activeCategory === "all" ? t.pillActive : t.pillInactive}`}
             >
               All Items
             </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                onClick={() => setActiveCategory(cat.id)}
-                className={`whitespace-nowrap px-5 py-2 text-sm transition-all active:scale-95 ${activeCategory === cat.id ? t.pillActive : t.pillInactive}`}
-              >
-                {cat.name}
-              </button>
-            ))}
+            {categories.map((cat) => {
+              const isSelected = !searchQuery && activeCategory === cat.id;
+              return (
+                <button
+                  type="button"
+                  key={cat.id}
+                  onClick={() => {
+                    if (searchQuery) setSearchQuery("");
+                    setActiveCategory(cat.id);
+                  }}
+                  aria-current={isSelected ? "true" : undefined}
+                  className={`min-h-[44px] whitespace-nowrap px-4 py-2 text-xs sm:text-sm transition-colors flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${isSelected ? t.pillActive : t.pillInactive}`}
+                >
+                  {cat.name}
+                </button>
+              );
+            })}
           </div>
         )}
       </header>
 
-      <main className="flex-1 px-5 pt-6 pb-52">
+      <main className={`flex-1 px-4 pt-5 ${bottomBarVisible ? (cart.length > 0 && activeOrders.length > 0 && showMenuWhileTracking ? "pb-48" : "pb-32") : "pb-12"}`}>
         {loading ? (
-          <div className="flex justify-center items-center h-40">
-            <div className="relative w-12 h-12">
-              <div className="absolute inset-0 rounded-full border-4 border-black/5"></div>
-              <div className="absolute inset-0 rounded-full border-4 border-brand-500 border-t-transparent animate-spin"></div>
-            </div>
+          <div className="flex flex-col justify-center items-center h-48 gap-3">
+            <Loader2 className={`w-10 h-10 animate-spin ${t.priceText}`} />
+            <p className={`text-sm font-semibold ${t.textSub}`}>Loading menu...</p>
+          </div>
+        ) : loadError ? (
+          <div className={`max-w-md mx-auto p-6 text-center space-y-4 ${t.card}`}>
+            <AlertCircle className="w-10 h-10 text-red-500 mx-auto" />
+            <h2 className={`text-lg font-extrabold ${t.textMain}`}>Unable to load menu</h2>
+            <p className={`text-sm ${t.textSub}`}>{loadError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                setReloadNonce((n) => n + 1);
+              }}
+              className={`min-h-[44px] px-6 text-sm ${t.btnPrimary}`}
+            >
+              Try Again
+            </button>
           </div>
         ) : hasItems ? (
-          <div className="space-y-8">
+          <div className="space-y-7 max-w-4xl mx-auto">
             {filteredCategories.map(category => (
-              <div key={category.id} className="animate-fade-in">
+              <div key={category.id} id={`qs-cat-${category.id}`}>
                 {(activeCategory === "all" && !searchQuery) && (
-                  <h2 className={`font-black text-xl mb-4 tracking-tight ${t.textMain}`}>
+                  <h2 className={`font-black text-xl mb-3.5 tracking-tight ${t.textMain}`}>
                     {category.name}
                   </h2>
                 )}
@@ -811,190 +966,334 @@ export default function QuickServiceClient({
                   {category.items.map((item) => {
                     const qty = getQty(item.id);
                     const hasImage = !!item.imageUrl;
+                    const soldOut = item.isAvailable === false;
                     return (
-                      <div key={item.id} className={`p-3 flex items-center gap-4 group transition-all duration-300 ${t.card}`}>
-                        <div className={`relative w-24 h-24 flex-shrink-0 overflow-hidden ${t.imgWrap}`}>
+                      <div
+                        key={item.id}
+                        onClick={() => setSelectedItem(item)}
+                        className={`p-3 flex items-center gap-3 cursor-pointer transition-colors ${soldOut ? "opacity-75" : ""} ${t.card}`}
+                      >
+                        <div className={`relative w-20 h-20 sm:w-24 sm:h-24 flex-shrink-0 overflow-hidden ${t.imgWrap}`}>
                           {hasImage ? (
-                            <img src={item.imageUrl!} alt={item.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+                            <img src={item.imageUrl!} alt={item.name} className={`w-full h-full object-cover ${soldOut ? "grayscale" : ""}`} />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center">
-                              <span className="text-2xl font-black text-slate-300 uppercase tracking-tighter">{item.name.substring(0, 2)}</span>
+                              <span className={`text-2xl font-black uppercase tracking-tighter ${t.textSub}`}>{item.name.substring(0, 2)}</span>
                             </div>
                           )}
                           {item.isVegetarian !== null && item.isVegetarian !== undefined && (
-                            <div className="absolute top-1.5 right-1.5 bg-white/90 backdrop-blur-md p-1 rounded-md shadow-sm">
-                              <div className={`w-3 h-3 border-2 rounded-[3px] flex items-center justify-center ${item.isVegetarian ? "border-emerald-500" : "border-red-500"}`}>
-                                <div className={`w-1.5 h-1.5 rounded-full ${item.isVegetarian ? "bg-emerald-500" : "bg-red-500"}`} />
+                            <div
+                              className="absolute top-1.5 right-1.5 bg-white p-1 rounded-md shadow-sm border border-black/15"
+                              aria-label={item.isVegetarian ? "Vegetarian" : "Non-Vegetarian"}
+                              title={item.isVegetarian ? "Vegetarian" : "Non-Vegetarian"}
+                            >
+                              <div className={`w-3.5 h-3.5 border-2 rounded-[3px] flex items-center justify-center ${item.isVegetarian ? "border-emerald-700" : "border-red-700"}`}>
+                                <div className={`w-1.5 h-1.5 rounded-full ${item.isVegetarian ? "bg-emerald-700" : "bg-red-700"}`} />
                               </div>
                             </div>
                           )}
                         </div>
                   
-                  <div className="flex-1 min-w-0 py-1 flex flex-col justify-between h-full">
-                    <div>
-                      <h3 className={`font-bold text-base leading-tight truncate ${t.textMain}`}>{item.name}</h3>
-                      {item.description ? (
-                        <p className={`text-[12px] line-clamp-1 mt-0.5 ${t.textSub}`}>
-                          {item.description}
-                        </p>
-                      ) : (
-                         <div className="h-4"></div>
-                      )}
-                    </div>
+                        <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <h3 className={`font-bold text-base leading-snug line-clamp-2 ${t.textMain}`}>{item.name}</h3>
+                            </div>
+                            {item.isVegetarian !== null && item.isVegetarian !== undefined && (
+                              <span className="sr-only">{item.isVegetarian ? "Vegetarian" : "Non-Vegetarian"}</span>
+                            )}
+                            {item.description && (
+                              <p className={`text-xs line-clamp-1 mt-1 font-medium ${t.textSub}`}>
+                                {item.description}
+                              </p>
+                            )}
+                          </div>
 
-                    <div className="flex items-center justify-between mt-3">
-                      <span className="font-black text-[var(--qs-primary)] text-lg tracking-tight leading-none">
-                        {formatINR(item.price)}
-                      </span>
-                      
-                      {qty > 0 ? (
-                        <div className={`flex items-center p-1 animate-fade-in ${t.qtyControl}`}>
-                          <button
-                            onClick={() => updateQuantity(item, -1)}
-                            className={`w-8 h-8 flex items-center justify-center active:scale-95 transition-all ${t.qtyBtn}`}
-                          >
-                            <Minus size={14} strokeWidth={3} />
-                          </button>
-                          <span className={`font-bold w-8 text-center text-sm ${t.textMain}`}>
-                            {qty}
-                          </span>
-                          <button
-                            onClick={() => updateQuantity(item, 1)}
-                            className={`w-8 h-8 flex items-center justify-center active:scale-95 transition-all ${t.qtyBtn}`}
-                          >
-                            <Plus size={14} strokeWidth={3} />
-                          </button>
+                          <div className="flex items-center justify-between gap-2 mt-1" onClick={(e) => e.stopPropagation()}>
+                            <span className={`font-black text-base sm:text-lg tracking-tight leading-none whitespace-nowrap ${t.priceText}`}>
+                              {formatINR(item.price)}
+                            </span>
+                            
+                            {soldOut ? (
+                              <span className="inline-flex items-center justify-center min-h-[44px] px-3 text-xs font-bold rounded-lg bg-gray-200 text-gray-800 flex-shrink-0">
+                                Sold Out
+                              </span>
+                            ) : qty > 0 ? (
+                              <div className={`flex items-center p-0.5 flex-shrink-0 ${t.qtyControl}`}>
+                                <button
+                                  type="button"
+                                  onClick={() => updateQuantity(item, -1)}
+                                  aria-label={`Decrease quantity of ${item.name}`}
+                                  className={`w-11 h-11 flex items-center justify-center active:scale-95 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${t.qtyBtn}`}
+                                >
+                                  <Minus size={16} strokeWidth={3} />
+                                </button>
+                                <span className={`font-bold min-w-[24px] text-center text-sm select-none ${t.textMain}`} aria-live="polite">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateQuantity(item, 1)}
+                                  aria-label={`Increase quantity of ${item.name}`}
+                                  className={`w-11 h-11 flex items-center justify-center active:scale-95 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${t.qtyBtn}`}
+                                >
+                                  <Plus size={16} strokeWidth={3} />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => updateQuantity(item, 1)}
+                                aria-label={`Add ${item.name} to cart`}
+                                className={`min-h-[44px] min-w-[84px] px-4 text-xs sm:text-sm flex items-center justify-center gap-1 flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${t.btnPrimary}`}
+                              >
+                                <Plus size={15} strokeWidth={3} /> Add
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      ) : (
-                        <button
-                          onClick={() => updateQuantity(item, 1)}
-                          className={`px-4 py-1.5 text-sm transition-all ${t.btnPrimary}`}
-                        >
-                          + Add
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
+                      </div>
+                    );
                   })}
                 </div>
               </div>
             ))}
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center py-24 animate-fade-in">
-            <div className="w-20 h-20 bg-white dark:bg-[#16161A] shadow-sm border border-slate-100 dark:border-zinc-800/50 rounded-full flex items-center justify-center mb-6">
-              <Search className="w-8 h-8 text-slate-400" />
+          <div className="flex flex-col items-center justify-center py-20 text-center space-y-3">
+            <div className={`w-16 h-16 flex items-center justify-center mb-2 ${t.modalHeader}`}>
+              <Search className={`w-7 h-7 ${t.searchIcon}`} />
             </div>
-            <h3 className={`text-xl font-bold mb-2 tracking-tight ${t.textMain}`}>Nothing found</h3>
-            <p className={t.textSub}>Try searching for something else.</p>
+            <h3 className={`text-xl font-bold tracking-tight ${t.textMain}`}>
+              {searchQuery ? "Nothing found" : "No items available"}
+            </h3>
+            <p className={`text-sm font-medium ${t.textSub}`}>
+              {searchQuery ? `No menu items match "${searchQuery}".` : "Please check back soon."}
+            </p>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className={`min-h-[44px] px-5 text-sm font-bold ${t.btnAction}`}
+              >
+                Clear Search
+              </button>
+            )}
           </div>
         )}
       </main>
 
-      {/* Floating Action Cart */}
+      {/* Floating Action Cart — Centered cleanly without transform clipping */}
       {cart.length > 0 && !showCart && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 w-[calc(100%-2.5rem)] max-w-md z-50 animate-slide-up">
-          <button
-            onClick={() => setShowCart(true)}
-            className={`w-full p-4 pl-5 flex items-center justify-between active:scale-[0.98] transition-all group overflow-hidden relative ${t.cartPopup}`}
-          >
-            <div className="absolute inset-0 bg-white/20 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-            <div className="flex items-center gap-4 relative z-10">
-              <div className="bg-black/20 text-white px-3 py-1.5 rounded-lg flex items-center justify-center font-black text-sm backdrop-blur-md">
-                {cart.reduce((s, i) => s + i.quantity, 0)} Items
+        <div className="fixed bottom-4 inset-x-0 px-4 z-50 animate-slide-up">
+          <div className="max-w-md mx-auto">
+            <button
+              type="button"
+              onClick={() => setShowCart(true)}
+              aria-label={`Open cart with ${cartItemCount} ${cartItemCount === 1 ? "item" : "items"}, total ${formatINR(cartTotal)}`}
+              className={`w-full min-h-[60px] p-3.5 pl-4 flex items-center justify-between gap-3 active:scale-[0.98] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${t.cartPopup}`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`px-3 py-1.5 flex items-center justify-center font-black text-xs sm:text-sm whitespace-nowrap flex-shrink-0 ${t.cartBadge}`}>
+                  {cartItemCount === 1 ? "1 Item" : `${cartItemCount} Items`}
+                </div>
+                <div className="flex flex-col items-start min-w-0">
+                  <span className="font-black text-lg sm:text-xl tracking-tight leading-none whitespace-nowrap">{formatINR(cartTotal)}</span>
+                </div>
               </div>
-              <div className="flex flex-col items-start border-l border-white/20 pl-4">
-                <span className="font-black text-xl tracking-tight leading-none text-white">{formatINR(cartTotal)}</span>
+              <div className={`flex items-center gap-1.5 font-extrabold text-xs sm:text-sm px-4 min-h-[44px] shadow-sm flex-shrink-0 ${t.cartCta}`}>
+                <span>Checkout</span>
+                <ArrowRight size={16} strokeWidth={3} />
               </div>
-            </div>
-            <div className="flex items-center gap-2 font-bold bg-white dark:bg-[#16161A] text-brand-600 px-4 py-2.5 rounded-xl relative z-10 shadow-sm">
-              Checkout <ArrowRight size={16} strokeWidth={3} />
-            </div>
-          </button>
+            </button>
+          </div>
         </div>
       )}
 
       {/* Active Order Tracking Banner (Visible when browsing menu) */}
       {activeOrders.length > 0 && showMenuWhileTracking && (
-        <div className={`fixed ${cart.length > 0 && !showCart ? 'bottom-28' : 'bottom-6'} left-1/2 -translate-x-1/2 w-[calc(100%-2.5rem)] max-w-md z-40 animate-slide-up transition-all duration-300`}>
-          <button
-            onClick={() => setShowMenuWhileTracking(false)}
-            className={`w-full p-3.5 flex items-center justify-between active:scale-[0.98] transition-all bg-white dark:bg-[#16161A] shadow-[0_10px_40px_rgba(0,0,0,0.1)] rounded-2xl border-2 border-brand-500 overflow-hidden relative group`}
+        <div className={`fixed ${cart.length > 0 && !showCart ? 'bottom-24' : 'bottom-4'} inset-x-0 px-4 z-40 animate-slide-up transition-all`}>
+          <div className="max-w-md mx-auto">
+            <button
+              type="button"
+              onClick={() => setShowMenuWhileTracking(false)}
+              className={`w-full min-h-[56px] p-3.5 flex items-center justify-between gap-3 active:scale-[0.98] transition-colors shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current ${t.card}`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`w-10 h-10 flex items-center justify-center flex-shrink-0 ${t.modalHeader}`}>
+                  <ShoppingBag size={20} />
+                </div>
+                <div className="flex flex-col items-start text-left min-w-0">
+                  <span className={`font-bold tracking-tight text-sm truncate ${t.textMain}`}>Active Orders ({activeOrders.length})</span>
+                  <span className={`text-xs font-bold uppercase tracking-wider ${t.priceText}`}>In Progress</span>
+                </div>
+              </div>
+              <div className={`px-3.5 min-h-[44px] text-xs font-bold flex items-center gap-1 flex-shrink-0 ${t.btnPrimary}`}>
+                Track <ArrowRight size={14} />
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Item Detail Modal */}
+      {selectedItem && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/65 flex items-end justify-center p-0 sm:items-center sm:p-4"
+          onClick={() => setSelectedItem(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={selectedItem.name}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto ${t.modal}`}
           >
-            <div className="absolute inset-0 bg-brand-50/50 opacity-0 group-hover:opacity-100 transition-opacity"></div>
-            <div className="flex items-center gap-3 relative z-10">
-               <div className="w-10 h-10 bg-brand-50 text-brand-600 rounded-full flex items-center justify-center animate-pulse">
-                 <ShoppingBag size={20} />
-               </div>
-               <div className="flex flex-col items-start text-left">
-                 <span className="font-bold text-slate-800 tracking-tight text-sm">Active Orders ({activeOrders.length})</span>
-                 <span className="text-[10px] text-brand-600 font-bold uppercase tracking-widest">In Progress</span>
-               </div>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className={`text-xl font-black tracking-tight ${t.textMain}`}>{selectedItem.name}</h3>
+                {selectedItem.isVegetarian !== null && selectedItem.isVegetarian !== undefined && (
+                  <span className={`inline-flex items-center gap-1.5 mt-1 text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                    selectedItem.isVegetarian
+                      ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                      : "bg-red-50 text-red-800 border-red-300"
+                  }`}>
+                    <span className={`w-2 h-2 rounded-full ${selectedItem.isVegetarian ? "bg-emerald-700" : "bg-red-700"}`} />
+                    {selectedItem.isVegetarian ? "Veg" : "Non-Veg"}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedItem(null)}
+                aria-label="Close item details"
+                className={`w-11 h-11 flex items-center justify-center flex-shrink-0 ${t.qtyBtn} ${t.qtyControl}`}
+              >
+                <X className={`w-5 h-5 ${t.textMain}`} />
+              </button>
             </div>
-            <div className="bg-brand-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 relative z-10 shadow-sm">
-              Track <ArrowRight size={14} />
+
+            {selectedItem.imageUrl && (
+              <div className={`w-full h-48 overflow-hidden ${t.imgWrap}`}>
+                <img src={selectedItem.imageUrl} alt={selectedItem.name} className="w-full h-full object-cover" />
+              </div>
+            )}
+
+            {selectedItem.description && (
+              <p className={`text-sm font-medium leading-relaxed ${t.textSub}`}>{selectedItem.description}</p>
+            )}
+
+            <div className={`p-4 flex items-center justify-between gap-3 ${t.modalHeader}`}>
+              <span className={`font-black text-xl ${t.priceText}`}>{formatINR(selectedItem.price)}</span>
+              {selectedItem.isAvailable === false ? (
+                <span className="min-h-[44px] px-4 inline-flex items-center justify-center rounded-xl bg-gray-200 text-gray-800 font-bold text-xs">
+                  Sold Out
+                </span>
+              ) : getQty(selectedItem.id) > 0 ? (
+                <div className={`flex items-center p-0.5 ${t.qtyControl}`}>
+                  <button
+                    type="button"
+                    onClick={() => updateQuantity(selectedItem, -1)}
+                    aria-label={`Decrease quantity of ${selectedItem.name}`}
+                    className={`w-11 h-11 flex items-center justify-center ${t.qtyBtn}`}
+                  >
+                    <Minus size={16} strokeWidth={3} />
+                  </button>
+                  <span className={`font-bold min-w-[28px] text-center text-sm ${t.textMain}`}>{getQty(selectedItem.id)}</span>
+                  <button
+                    type="button"
+                    onClick={() => updateQuantity(selectedItem, 1)}
+                    aria-label={`Increase quantity of ${selectedItem.name}`}
+                    className={`w-11 h-11 flex items-center justify-center ${t.qtyBtn}`}
+                  >
+                    <Plus size={16} strokeWidth={3} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => updateQuantity(selectedItem, 1)}
+                  className={`min-h-[44px] px-5 text-sm ${t.btnPrimary}`}
+                >
+                  + Add
+                </button>
+              )}
             </div>
-          </button>
+          </div>
         </div>
       )}
 
       {/* Modern Cart & Payment Modal */}
-      <Modal open={showCart} onClose={() => setShowCart(false)} title="" className={`!shadow-[0_0_60px_rgba(0,0,0,0.15)] ${t.modal}`}>
+      <Modal open={showCart} onClose={() => setShowCart(false)} title="" dark={!!t.isDark} className={`!shadow-2xl ${t.modal}`}>
         {!showPayment ? (
-          <div className="flex flex-col h-[70dvh]">
-            <div className="flex items-center gap-3 mb-6">
-              <div className={`w-12 h-12 flex items-center justify-center text-brand-500 ${t.modalHeader}`}>
+          <div className="flex flex-col max-h-[75dvh]">
+            <div className="flex items-center gap-3 mb-5">
+              <div className={`w-12 h-12 flex items-center justify-center ${t.modalHeader} ${t.priceText}`}>
                 <ShoppingBag className="w-6 h-6" />
               </div>
               <div>
                 <h3 className={`font-black text-2xl tracking-tight ${t.textMain}`}>Your Order</h3>
-                <p className={`text-sm font-medium ${t.textSub}`}>{cart.reduce((s, i) => s + i.quantity, 0)} items selected</p>
+                <p className={`text-sm font-medium ${t.textSub}`}>{cartItemCount} {cartItemCount === 1 ? "item" : "items"} selected</p>
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-3 pr-2 pb-4 scroll-smooth">
+            <div className="flex-1 overflow-y-auto space-y-3 pr-1 pb-4 scroll-smooth">
               {cart.map((item) => (
-                <div key={item.id} className={`flex justify-between items-center py-3 p-4 ${t.card}`}>
-                  <div className="flex-1 min-w-0 pr-4">
-                    <h4 className={`font-bold text-base truncate ${t.textMain}`}>{item.name}</h4>
-                    <p className="text-brand-500 font-black tracking-tight">{formatINR(Number(item.price))}</p>
+                <div key={item.id} className={`flex justify-between items-center gap-3 p-3.5 ${t.card}`}>
+                  <div className="flex-1 min-w-0">
+                    <h4 className={`font-bold text-base line-clamp-2 leading-snug ${t.textMain}`}>{item.name}</h4>
+                    <p className={`font-black tracking-tight mt-0.5 ${t.priceText}`}>{formatINR(Number(item.price))}</p>
                   </div>
-                  <div className={`flex items-center p-1 ${t.qtyControl}`}>
-                    <button onClick={() => updateQuantity(item, -1)} className={`w-8 h-8 flex items-center justify-center active:scale-95 transition-all ${t.qtyBtn}`}>
-                      <Minus size={14} strokeWidth={3} />
+                  <div className={`flex items-center p-0.5 flex-shrink-0 ${t.qtyControl}`}>
+                    <button
+                      type="button"
+                      onClick={() => updateQuantity(item, -1)}
+                      aria-label={`Decrease quantity of ${item.name}`}
+                      className={`w-11 h-11 flex items-center justify-center active:scale-95 transition-colors ${t.qtyBtn}`}
+                    >
+                      <Minus size={16} strokeWidth={3} />
                     </button>
-                    <span className={`w-8 text-center font-black text-sm ${t.textMain}`}>{item.quantity}</span>
-                    <button onClick={() => updateQuantity(item, 1)} className={`w-8 h-8 flex items-center justify-center active:scale-95 transition-all ${t.qtyBtn}`}>
-                      <Plus size={14} strokeWidth={3} />
+                    <span className={`min-w-[24px] text-center font-black text-sm ${t.textMain}`}>{item.quantity}</span>
+                    <button
+                      type="button"
+                      onClick={() => updateQuantity(item, 1)}
+                      aria-label={`Increase quantity of ${item.name}`}
+                      className={`w-11 h-11 flex items-center justify-center active:scale-95 transition-colors ${t.qtyBtn}`}
+                    >
+                      <Plus size={16} strokeWidth={3} />
                     </button>
                   </div>
                 </div>
               ))}
             </div>
 
-            <div className="pt-6 mt-2">
-              <div className={`p-5 mb-4 ${t.modalHeader}`}>
-                <div className={`flex justify-between font-medium mb-2 text-sm ${t.textSub}`}>
+            <div className="pt-4 mt-2">
+              <div className={`p-4 mb-4 ${t.modalHeader}`}>
+                <div className={`flex justify-between font-medium mb-1.5 text-sm ${t.textSub}`}>
                   <span>Subtotal</span>
-                  <span className={t.textMain}>{formatINR(cartTotal)}</span>
+                  <span className={`font-bold ${t.textMain}`}>{formatINR(cartTotal)}</span>
                 </div>
-                <div className={`flex justify-between font-black text-2xl tracking-tight mt-3 pt-3 border-t border-black/5 ${t.textMain}`}>
+                <p className={`text-xs ${t.textSub}`}>Final charges shown on bill</p>
+                <div className={`flex justify-between font-black text-xl tracking-tight mt-2.5 pt-2.5 border-t border-current/15 ${t.textMain}`}>
                   <span>Total</span>
-                  <span className="text-brand-500">{formatINR(cartTotal)}</span>
+                  <span className={t.priceText}>{formatINR(cartTotal)}</span>
                 </div>
               </div>
-              <Button onClick={() => setShowPayment(true)} className={`w-full h-14 text-lg transition-all ${t.btnPrimary}`} disabled={cart.length === 0}>
+              <Button onClick={() => setShowPayment(true)} className={`w-full min-h-[52px] h-14 text-base sm:text-lg transition-colors ${t.btnPrimary}`} disabled={cart.length === 0}>
                 Proceed to Payment
               </Button>
             </div>
           </div>
         ) : (
-          <div className="flex flex-col h-[70dvh] animate-slide-in-right">
-             <div className="flex items-center gap-3 mb-8">
-              <button onClick={() => setShowPayment(false)} className={`w-12 h-12 flex items-center justify-center transition-colors active:scale-95 ${t.qtyBtn} ${t.qtyControl}`}>
-                <ArrowLeft size={24} className={t.textMain} />
+          <div className="flex flex-col max-h-[75dvh]">
+            <div className="flex items-center gap-3 mb-6">
+              <button
+                type="button"
+                onClick={() => setShowPayment(false)}
+                aria-label="Back to cart"
+                className={`w-11 h-11 flex items-center justify-center transition-colors active:scale-95 ${t.qtyBtn} ${t.qtyControl}`}
+              >
+                <ArrowLeft size={22} className={t.textMain} />
               </button>
               <div>
                 <h3 className={`font-black text-2xl tracking-tight ${t.textMain}`}>Payment</h3>
@@ -1003,42 +1302,44 @@ export default function QuickServiceClient({
             </div>
 
             <div className="space-y-3 flex-1 overflow-y-auto pb-4">
-               {([
-                { id: "UPI", icon: <Smartphone strokeWidth={2.5} />, title: "UPI / QR Code", desc: "GPay, PhonePe, Paytm", color: "bg-purple-100 text-purple-600" },
-                { id: "Card", icon: <CreditCard strokeWidth={2.5} />, title: "Credit / Debit Card", desc: "Visa, Mastercard, RuPay", color: "bg-blue-100 text-blue-600" },
-                { id: "Cash", icon: <Banknote strokeWidth={2.5} />, title: "Pay at Counter", desc: "Cash on delivery", color: "bg-emerald-100 text-emerald-600" },
-              ] as const).map((method) => (
-                <label
-                  key={method.id}
-                  className={`flex items-center gap-4 p-4 transition-all cursor-pointer ${paymentMethod === method.id ? t.methodActive : t.methodCard}`}
-                >
-                  <input
-                    type="radio"
-                    name="paymentMethod"
-                    value={method.id}
-                    checked={paymentMethod === method.id}
-                    onChange={(e) => setPaymentMethod(e.target.value as any)}
-                    className="sr-only"
-                  />
-                  <div className={`w-12 h-12 rounded-xl flex flex-shrink-0 items-center justify-center shadow-sm ${paymentMethod === method.id ? "bg-brand-500 text-white" : method.color}`}>
-                    {method.icon}
-                  </div>
-                  <div className="flex-1">
-                    <h4 className={`font-bold text-base tracking-tight ${t.textMain}`}>{method.title}</h4>
-                    <p className={`text-xs font-medium mt-0.5 ${t.textSub}`}>{method.desc}</p>
-                  </div>
-                  <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${paymentMethod === method.id ? "border-brand-500 bg-brand-500" : "border-slate-300 dark:border-zinc-700 bg-white"}`}>
-                    {paymentMethod === method.id && <div className="w-2 h-2 bg-white dark:bg-[#16161A] rounded-full"></div>}
-                  </div>
-                </label>
-              ))}
+              {([
+                { id: "UPI", icon: <Smartphone strokeWidth={2.5} />, title: "UPI / QR Code", desc: "GPay, PhonePe, Paytm", color: "bg-purple-100 text-purple-800" },
+                { id: "Card", icon: <CreditCard strokeWidth={2.5} />, title: "Credit / Debit Card", desc: "Visa, Mastercard, RuPay", color: "bg-blue-100 text-blue-800" },
+                { id: "Cash", icon: <Banknote strokeWidth={2.5} />, title: "Pay at Counter", desc: "Cash on delivery", color: "bg-emerald-100 text-emerald-800" },
+              ] as const).map((method) => {
+                const isSelected = paymentMethod === method.id;
+                return (
+                  <label
+                    key={method.id}
+                    className={`flex items-center gap-3.5 p-4 min-h-[64px] transition-colors cursor-pointer focus-within:ring-2 focus-within:ring-brand-500 ${isSelected ? t.methodActive : t.methodCard}`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      value={method.id}
+                      checked={isSelected}
+                      onChange={(e) => setPaymentMethod(e.target.value as any)}
+                      className="sr-only"
+                    />
+                    <div className={`w-11 h-11 rounded-xl flex flex-shrink-0 items-center justify-center shadow-sm ${isSelected ? "bg-black/20 text-current" : method.color}`}>
+                      {method.icon}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h4 className={`font-bold text-base tracking-tight ${isSelected ? t.methodActiveText : t.textMain}`}>{method.title}</h4>
+                      <p className={`text-xs font-medium mt-0.5 ${isSelected ? `${t.methodActiveText} opacity-90` : t.textSub}`}>{method.desc}</p>
+                    </div>
+                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${isSelected ? "border-current bg-current" : "border-slate-400 bg-white"}`}>
+                      {isSelected && <div className="w-2 h-2 bg-white rounded-full" />}
+                    </div>
+                  </label>
+                );
+              })}
             </div>
 
-            <div className="pt-6 mt-2">
-              <Button onClick={handleConfirmOrder} className={`w-full h-14 text-lg transition-all relative overflow-hidden group ${t.btnPrimary}`} disabled={isProcessing || !paymentMethod}>
-                <div className="absolute inset-0 bg-white/20 translate-y-full group-hover:translate-y-0 transition-transform duration-300"></div>
-                <span className="relative flex items-center justify-center text-white">
-                  {isProcessing ? <><Loader2 className="w-6 h-6 mr-3 animate-spin" /> Processing...</> : `Confirm & Pay ${formatINR(cartTotal)}`}
+            <div className="pt-4 mt-2">
+              <Button onClick={handleConfirmOrder} className={`w-full min-h-[56px] h-14 text-base sm:text-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${t.btnPrimary}`} disabled={isProcessing || !paymentMethod}>
+                <span className="flex items-center justify-center">
+                  {isProcessing ? <><Loader2 className="w-5 h-5 mr-2 animate-spin" /> Processing...</> : `Confirm & Pay ${formatINR(cartTotal)}`}
                 </span>
               </Button>
             </div>
@@ -1046,52 +1347,7 @@ export default function QuickServiceClient({
         )}
       </Modal>
 
-      {/* Native Payment Overlay */}
-      {nativePaymentData && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl relative flex flex-col items-center text-center space-y-4 animate-in fade-in zoom-in duration-300">
-            <button 
-              onClick={() => setNativePaymentData(null)}
-              className="absolute top-4 right-4 text-gray-400 hover:text-gray-900 transition-colors"
-            >
-              <X className="w-6 h-6" />
-            </button>
-            
-            <div className="w-16 h-16 bg-brand-100 rounded-full flex items-center justify-center mb-2 shadow-inner">
-              <Smartphone className="w-8 h-8 text-brand-600" />
-            </div>
-            
-            <h2 className="text-xl font-extrabold text-gray-900 tracking-tight">Scan & Pay</h2>
-            <p className="text-sm text-gray-500 font-medium pb-2 leading-relaxed">
-              Scan the QR code below using any UPI app like GPay, PhonePe, or Paytm.
-            </p>
-            
-            {qrImageUrl ? (
-              <div className="p-3 bg-white border-2 border-gray-100 rounded-2xl shadow-sm transition-all hover:scale-105 duration-300">
-                <img src={qrImageUrl} alt="UPI QR Code" className="w-48 h-48 rounded-xl object-contain" />
-              </div>
-            ) : (
-              <div className="w-48 h-48 bg-gray-50 rounded-2xl flex items-center justify-center border-2 border-gray-100 border-dashed">
-                <Loader2 className="w-8 h-8 animate-spin text-brand-400" />
-              </div>
-            )}
-            
-            <div className="pt-4 w-full space-y-2">
-              <a 
-                href={nativePaymentData.qr_data}
-                className="w-full h-14 bg-brand-600 hover:bg-brand-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-brand-500/30 transition-all active:scale-[0.98]"
-              >
-                <Sparkles className="w-5 h-5" /> Open UPI App (Mobile)
-              </a>
-            </div>
-            
-            <div className="flex items-center justify-center gap-2 pt-3 text-sm text-gray-500 font-medium">
-              <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
-              Waiting for payment confirmation...
-            </div>
-          </div>
-        </div>
-      )}
+      {renderNativePaymentOverlay()}
 
     </div>
     </>

@@ -92,10 +92,12 @@
   }
   /* Scrollbar: hide completely */
   .scrollbar-none::-webkit-scrollbar,
+  .hide-scrollbar::-webkit-scrollbar,
   .custom-scrollbar::-webkit-scrollbar {
     display: none;
   }
   .scrollbar-none,
+  .hide-scrollbar,
   .custom-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
@@ -245,4 +247,17 @@
 }
 .animate-orbit {
   animation: spinnerOrbit 3s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

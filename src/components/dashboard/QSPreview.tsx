@@ -2,18 +2,18 @@
 
 import { qsThemes } from "@/lib/qs-themes";
 import { Search } from "lucide-react";
-import { hexToRgb } from "@/lib/theme";
+import { hexToRgbString } from "@/lib/theme";
 
 export function QSPreview({ form }: { form: any }) {
   const qsTheme = form.customizations?.qsTheme || "neo_brutalism";
-  const t = qsThemes[qsTheme as keyof typeof qsThemes] || qsThemes.bento;
+  const t = qsThemes[qsTheme as keyof typeof qsThemes] || qsThemes.neo_brutalism;
 
   const qsStyleVars = {
     ...(form.customizations?.qsPrimaryColor && { "--qs-primary": form.customizations.qsPrimaryColor }),
     ...(form.customizations?.qsBgColor && { "--qs-bg": form.customizations.qsBgColor }),
     ...(form.customizations?.qsTextColor && { "--qs-text": form.customizations.qsTextColor }),
     ...(form.customizations?.qsCardBgColor && { "--qs-card-bg": form.customizations.qsCardBgColor }),
-    "--brand-rgb": hexToRgb(form.customizations?.primaryColor || "#ff7b00")
+    "--brand-rgb": hexToRgbString(form.customizations?.primaryColor || "#ff7b00")
   } as React.CSSProperties;
 
   return (

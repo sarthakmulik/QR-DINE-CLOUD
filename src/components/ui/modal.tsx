@@ -32,11 +32,25 @@ export function Modal({
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open || !mounted) return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 animate-fade-in">
-      <div className="absolute inset-0 bg-black/60 sm:backdrop-blur-sm" onClick={onClose} />
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title || "Dialog"}
+    >
+      <div className="absolute inset-0 bg-black/65" onClick={onClose} />
       <div
         className={cn(
           "relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl shadow-2xl transition-colors",
@@ -64,15 +78,17 @@ export function Modal({
             {title}
           </h2>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close modal"
             className={cn(
-              "p-1.5 rounded-lg transition-colors",
+              "min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500",
               dark
-                ? "text-gray-400 hover:bg-white/[0.08] hover:text-gray-200"
-                : "text-gray-400 dark:text-zinc-500 hover:bg-gray-100 dark:hover:bg-white/[0.08] hover:text-gray-700 dark:hover:text-gray-200"
+                ? "text-gray-300 hover:bg-white/[0.1] hover:text-white"
+                : "text-gray-600 dark:text-zinc-300 hover:bg-gray-100 dark:hover:bg-white/[0.08] hover:text-gray-900 dark:hover:text-white"
             )}
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 

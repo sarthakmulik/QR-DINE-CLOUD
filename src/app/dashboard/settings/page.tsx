@@ -196,10 +196,10 @@ export default function SettingsPage() {
             welcomeMessage: data.customizations.welcomeMessage || "Welcome to our Restaurant",
             layout: data.customizations.layout || "default",
             printerSize: data.customizations.printerSize || "80mm",
-            qsTheme: data.customizations.qsTheme || "bento",
+            qsTheme: data.customizations.qsTheme || "neo_brutalism",
           } : {
             theme: "default",
-            qsTheme: "bento",
+            qsTheme: "neo_brutalism",
             primaryColor: "#ea580c",
             secondaryColor: "#ffedd5",
             textColor: "#ffffff",

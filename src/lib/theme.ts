@@ -112,10 +112,105 @@ export function hexToRgb(hex: string) {
   return { r, g, b };
 }
 
+export function hexToRgbString(hex: string): string {
+  const { r, g, b } = hexToRgb(hex);
+  return `${r}, ${g}, ${b}`;
+}
+
+function normalizeHex(hex: string, fallback = "#ea580c"): string {
+  const clean = (hex || "").trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return `#${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`;
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return `#${clean}`;
+  }
+  return fallback;
+}
+
+export function relativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(normalizeHex(hex));
+  const [rs, gs, bs] = [r, g, b].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * rs + 0.7152 * gs + 0.0722 * bs;
+}
+
+export function contrastRatio(hex1: string, hex2: string): number {
+  const l1 = relativeLuminance(hex1);
+  const l2 = relativeLuminance(hex2);
+  const bright = Math.max(l1, l2);
+  const dark = Math.min(l1, l2);
+  return (bright + 0.05) / (dark + 0.05);
+}
+
+/**
+ * Picks whichever ink (#0f172a vs #ffffff) achieves higher WCAG contrast on bgHex.
+ */
+export function getContrastTextColor(
+  bgHex: string,
+  darkInk = "#0f172a",
+  lightInk = "#ffffff"
+): string {
+  const safeBg = normalizeHex(bgHex);
+  return contrastRatio(safeBg, darkInk) >= contrastRatio(safeBg, lightInk)
+    ? darkInk
+    : lightInk;
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const sNorm = Math.max(0, Math.min(100, s)) / 100;
+  const lNorm = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * lNorm - 1)) * sNorm;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = lNorm - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (h < 60) { r = c; g = x; }
+  else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const toHex = (n: number) => Math.round((n + m) * 255).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+/**
+ * Adjusts only the lightness of fgHex along its own hue so it reaches minRatio against bgHex.
+ */
+export function ensureAccessibleForeground(
+  fgHex: string,
+  bgHex: string,
+  minRatio = 4.5
+): string {
+  const safeFg = normalizeHex(fgHex);
+  const safeBg = normalizeHex(bgHex, "#ffffff");
+  if (contrastRatio(safeFg, safeBg) >= minRatio) return safeFg;
+
+  const { h, s, l } = hexToHsl(safeFg);
+  const bgIsDark = relativeLuminance(safeBg) < 0.25;
+  const step = bgIsDark ? 4 : -4;
+  let candidateL = l;
+  for (let i = 0; i < 25; i++) {
+    candidateL = Math.max(8, Math.min(94, candidateL + step));
+    const candidateHex = hslToHex(h, Math.max(s, bgIsDark ? 60 : s), candidateL);
+    if (contrastRatio(candidateHex, safeBg) >= minRatio) {
+      return candidateHex;
+    }
+    if (candidateL <= 8 || candidateL >= 94) break;
+  }
+  return bgIsDark ? "#f8fafc" : "#0f172a";
+}
+
 export function generateBrandColors(primaryHex: string): Record<string, string> {
-  const { h, s, l } = hexToHsl(primaryHex);
-  const { r, g, b } = hexToRgb(primaryHex);
-  
+  const safePrimary = normalizeHex(primaryHex);
+  const { h, s } = hexToHsl(safePrimary);
+  const { r, g, b } = hexToRgb(safePrimary);
+  const onPrimary = getContrastTextColor(safePrimary);
+  const textOnLight = ensureAccessibleForeground(safePrimary, "#ffffff", 4.5);
+  const textOnDark = ensureAccessibleForeground(safePrimary, "#050505", 4.5);
+
   return {
     "--brand-50": `hsl(${h}, ${s}%, 97%)`,
     "--brand-100": `hsl(${h}, ${s}%, 93%)`,
@@ -128,5 +223,8 @@ export function generateBrandColors(primaryHex: string): Record<string, string> 
     "--brand-800": `hsl(${h}, ${s}%, 25%)`,
     "--brand-900": `hsl(${h}, ${s}%, 15%)`,
     "--brand-rgb": `${r}, ${g}, ${b}`,
+    "--brand-on-primary": onPrimary,
+    "--brand-text-light": textOnLight,
+    "--brand-text-dark": textOnDark,
   };
 }
