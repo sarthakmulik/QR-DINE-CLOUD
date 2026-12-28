@@ -1,35 +1,44 @@
 import { NextResponse } from "next/server";
-import { requireSuperAdmin } from "@/lib/auth";
+import { requireSuperAdmin, isAuthError, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { sanitizePlatformSettings } from "@/lib/types";
+import {
+  encodeMetaWhatsappConfig,
+  encodeMetaWhatsappEnvelope,
+  parseStoredMetaWhatsappConfig,
+} from "@/lib/whatsapp-crypto";
 import { unstable_cache, revalidateTag } from "next/cache";
 
 export const dynamic = "force-dynamic";
+
+const PLATFORM_SETTINGS_ID = "00000000-0000-0000-0000-000000000001";
 
 const getPlatformSettings = unstable_cache(
   async () => {
     const sb = createAdminClient();
     const { data: settings } = await sb
       .from("platform_settings")
-      .select("*")
-      .eq("id", "00000000-0000-0000-0000-000000000001")
+      .select("id, whatsapp_api_key, whatsapp_rate, updated_at")
+      .eq("id", PLATFORM_SETTINGS_ID)
       .single();
-    return settings;
+    return sanitizePlatformSettings(settings);
   },
-  ['platform-settings-cache'],
-  { revalidate: 3600, tags: ['platform-settings-cache'] }
+  ["platform-settings-cache"],
+  { revalidate: 3600, tags: ["platform-settings-cache"] }
 );
 
 export async function GET() {
   try {
     await requireSuperAdmin();
-    // We get the singular platform settings row from cache
     const settings = await getPlatformSettings();
-
-    return NextResponse.json(settings || {});
+    return NextResponse.json(settings);
   } catch (err: any) {
     console.error("Platform Settings GET Error:", err);
-    return NextResponse.json({ error: err.message }, { status: 401 });
+    return NextResponse.json(
+      { error: isAuthError(err) ? err.message : "Unauthorized" },
+      { status: getAuthErrorStatus(err, 401) }
+    );
   }
 }
 
@@ -37,13 +46,23 @@ export async function POST(req: Request) {
   try {
     const user = await requireSuperAdmin();
     const body = await req.json();
-    const { whatsapp_api_key, password, whatsapp_rate } = body;
+    const {
+      whatsapp_phone_number_id,
+      whatsapp_access_token,
+      whatsapp_api_key,
+      clear_whatsapp_api_key,
+      password,
+      whatsapp_rate,
+    } = body;
 
     if (!password) {
-      return NextResponse.json({ error: "Password required to verify changes." }, { status: 403 });
+      return NextResponse.json(
+        { error: "Password required to verify changes." },
+        { status: 403 }
+      );
     }
 
-    // Verify Password
+    // Verify Super Admin password
     const supabase = await createClient();
     const { error: signInError } = await supabase.auth.signInWithPassword({
       email: user.email!,
@@ -55,25 +74,85 @@ export async function POST(req: Request) {
     }
 
     const sb = createAdminClient();
-    
+    const updates: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+
+    if (clear_whatsapp_api_key === true) {
+      updates.whatsapp_api_key = null;
+    } else {
+      const incomingToken = String(whatsapp_access_token ?? whatsapp_api_key ?? "").trim();
+      const incomingPhoneId =
+        whatsapp_phone_number_id !== undefined
+          ? String(whatsapp_phone_number_id || "").trim()
+          : undefined;
+
+      if (incomingToken.length > 0 || (incomingPhoneId !== undefined && incomingPhoneId.length > 0)) {
+        const { data: current } = await sb
+          .from("platform_settings")
+          .select("whatsapp_api_key")
+          .eq("id", PLATFORM_SETTINGS_ID)
+          .maybeSingle();
+
+        const existingMeta = parseStoredMetaWhatsappConfig(current?.whatsapp_api_key);
+        const resolvedPhoneId =
+          incomingPhoneId !== undefined ? incomingPhoneId : existingMeta?.phoneNumberId || "";
+
+        if (!resolvedPhoneId) {
+          return NextResponse.json(
+            { error: "Meta Phone Number ID is required when saving WhatsApp credentials." },
+            { status: 400 }
+          );
+        }
+
+        if (incomingToken.length > 0) {
+          try {
+            updates.whatsapp_api_key = encodeMetaWhatsappConfig(resolvedPhoneId, incomingToken);
+          } catch (encErr) {
+            console.error("Failed to encrypt Meta WhatsApp token:", encErr);
+            return NextResponse.json(
+              { error: "WHATSAPP_KEY_ENCRYPTION_SECRET is not configured on the server." },
+              { status: 500 }
+            );
+          }
+        } else if (existingMeta?.encryptedAccessToken) {
+          updates.whatsapp_api_key = encodeMetaWhatsappEnvelope(
+            resolvedPhoneId,
+            existingMeta.encryptedAccessToken
+          );
+        } else {
+          return NextResponse.json(
+            { error: "Meta Access Token is required to complete configuration." },
+            { status: 400 }
+          );
+        }
+      } else if (incomingPhoneId === "") {
+        // Explicit empty phone number ID clears config
+        updates.whatsapp_api_key = null;
+      }
+    }
+
+    if (whatsapp_rate !== undefined && whatsapp_rate !== null && !Number.isNaN(Number(whatsapp_rate))) {
+      updates.whatsapp_rate = Number(whatsapp_rate);
+    }
+
     const { data: updated, error } = await sb
       .from("platform_settings")
-      .update({
-        whatsapp_api_key: whatsapp_api_key || null,
-        whatsapp_rate: whatsapp_rate !== undefined ? Number(whatsapp_rate) : undefined,
-        updated_at: new Date().toISOString()
-      })
-      .eq("id", "00000000-0000-0000-0000-000000000001")
-      .select("*")
+      .update(updates)
+      .eq("id", PLATFORM_SETTINGS_ID)
+      .select("id, whatsapp_api_key, whatsapp_rate, updated_at")
       .single();
 
     if (error) throw error;
 
-    revalidateTag('platform-settings-cache');
+    revalidateTag("platform-settings-cache");
 
-    return NextResponse.json(updated);
+    return NextResponse.json(sanitizePlatformSettings(updated));
   } catch (err: any) {
     console.error("Platform Settings POST Error:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json(
+      { error: err?.message || "Failed to save platform settings" },
+      { status: isAuthError(err) ? getAuthErrorStatus(err) : 500 }
+    );
   }
 }

@@ -19,10 +19,7 @@ export async function GET() {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
-    return NextResponse.json({
-      ...mapHotel(hotel),
-      whatsappCustomApiKey: hotel.whatsapp_custom_api_key ?? null
-    });
+    return NextResponse.json(mapHotel(hotel));
   } catch (err) {
     return NextResponse.json(
       { error: isAuthError(err) ? (err as Error).message : "Unauthorized" },
@@ -41,7 +38,7 @@ export async function PATCH(req: NextRequest) {
     // Fetch current hotel details first
     const { data: currentHotel, error: getError } = await sb
       .from("hotels")
-      .select("status, plan")
+      .select("status, plan, kitchen_pin")
       .eq("id", hotelId)
       .single<Hotel>();
 
@@ -180,16 +177,7 @@ export async function PATCH(req: NextRequest) {
       updates.whatsapp_bill_enabled = Boolean(body.whatsappBillEnabled);
     }
 
-    if (body.whatsappProviderType !== undefined) {
-      const type = String(body.whatsappProviderType);
-      if (type === "platform" || type === "custom") {
-        updates.whatsapp_provider_type = type;
-      }
-    }
-
-    if (body.whatsappCustomApiKey !== undefined) {
-      updates.whatsapp_custom_api_key = String(body.whatsappCustomApiKey).trim() || null;
-    }
+    // Custom hotel WhatsApp accounts are hidden/disabled while platform uses a single Meta App + META_APP_SECRET.
 
     if (body.customizations !== undefined) {
       const plan = (currentHotel?.plan || "basic").toLowerCase();
@@ -255,10 +243,7 @@ export async function PATCH(req: NextRequest) {
           .is("clock_out", null);
       }
 
-      return NextResponse.json({
-        ...mapHotel(hotel),
-        whatsappCustomApiKey: hotel.whatsapp_custom_api_key ?? null
-      });
+      return NextResponse.json(mapHotel(hotel));
     }
 
     // If no database updates, fetch fresh hotel to return
@@ -272,10 +257,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
-    return NextResponse.json({
-      ...mapHotel(hotel),
-      whatsappCustomApiKey: hotel.whatsapp_custom_api_key ?? null
-    });
+    return NextResponse.json(mapHotel(hotel));
   } catch (err: any) {
     if (isAuthError(err)) {
       return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });

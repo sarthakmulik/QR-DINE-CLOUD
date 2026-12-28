@@ -1,3 +1,5 @@
+import { parseStoredMetaWhatsappConfig } from "./whatsapp-crypto";
+
 export type UserRole = "superadmin" | "hotel_owner" | "staff";
 export type HotelPlan = "basic" | "pro" | "elite";
 export type HotelStatus = "active" | "paused" | "suspended";
@@ -272,6 +274,7 @@ export function mapHotel(h: Hotel) {
     secureQr: !!h.secure_qr,
     whatsappBillEnabled: !!h.whatsapp_bill_enabled,
     whatsappProviderType: h.whatsapp_provider_type ?? "platform",
+    whatsappCustomApiKeySet: Boolean(h.whatsapp_custom_api_key && h.whatsapp_custom_api_key.trim().length > 0),
     welcomeAnimationEnabled: h.welcome_animation_enabled ?? true,
     welcomeAnimationPreset: h.welcome_animation_preset || "elegant",
     isRepeatingCustomerDiscountEnabled: h.is_repeating_customer_discount_enabled ?? true,
@@ -493,7 +496,22 @@ export interface Customer {
 export interface PlatformSettings {
   id: string;
   whatsapp_api_key: string | null;
+  whatsapp_rate?: number | null;
   updated_at: string;
+}
+
+export function sanitizePlatformSettings(row: any) {
+  const parsedMeta = parseStoredMetaWhatsappConfig(row?.whatsapp_api_key);
+  return {
+    id: row?.id ?? "00000000-0000-0000-0000-000000000001",
+    whatsapp_phone_number_id: parsedMeta?.phoneNumberId ?? null,
+    whatsapp_api_key_set: Boolean(parsedMeta?.encryptedAccessToken),
+    whatsapp_rate:
+      row?.whatsapp_rate !== undefined && row?.whatsapp_rate !== null
+        ? Number(row.whatsapp_rate)
+        : 0,
+    updated_at: row?.updated_at ?? null,
+  };
 }
 
 export interface RawMaterial {

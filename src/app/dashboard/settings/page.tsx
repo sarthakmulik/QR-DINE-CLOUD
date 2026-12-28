@@ -32,6 +32,7 @@ export default function SettingsPage() {
     whatsappBillEnabled: false,
     whatsappProviderType: "platform",
     whatsappCustomApiKey: "",
+    whatsappCustomApiKeySet: false,
     serviceType: "dine_in",
     customizations: {
       theme: "default",
@@ -184,7 +185,8 @@ export default function SettingsPage() {
           isRepeatingCustomerDiscountEnabled: data.isRepeatingCustomerDiscountEnabled ?? true,
           whatsappBillEnabled: !!data.whatsappBillEnabled || !!data.whatsapp_bill_enabled,
           whatsappProviderType: data.whatsappProviderType || data.whatsapp_provider_type || "platform",
-          whatsappCustomApiKey: data.whatsappCustomApiKey || data.whatsapp_custom_api_key || "",
+          whatsappCustomApiKey: "",
+          whatsappCustomApiKeySet: Boolean(data.whatsappCustomApiKeySet),
           serviceType: data.serviceType || data.service_type || "dine_in",
           customizations: data.customizations ? {
             theme: data.customizations.theme || "default",
@@ -235,7 +237,8 @@ export default function SettingsPage() {
           isRepeatingCustomerDiscountEnabled: data.isRepeatingCustomerDiscountEnabled ?? true,
           whatsappBillEnabled: !!data.whatsappBillEnabled || !!data.whatsapp_bill_enabled,
           whatsappProviderType: data.whatsappProviderType || data.whatsapp_provider_type || "platform",
-          whatsappCustomApiKey: data.whatsappCustomApiKey || data.whatsapp_custom_api_key || "",
+          whatsappCustomApiKey: "",
+          whatsappCustomApiKeySet: Boolean(data.whatsappCustomApiKeySet),
           serviceType: data.serviceType || data.service_type || "dine_in",
           customizations: data.customizations ? {
             theme: data.customizations.theme || "default",
@@ -316,6 +319,7 @@ export default function SettingsPage() {
         setSaveError(d.error || "Failed to save settings");
         return;
       }
+      const savedProfileData = await res.json().catch(() => null);
       
       const paymentPayload = {
         active_pg: form.paymentSettings.active_pg,
@@ -352,6 +356,8 @@ export default function SettingsPage() {
       setForm((prev: any) => ({
         ...prev,
         password: "",
+        whatsappCustomApiKey: "",
+        whatsappCustomApiKeySet: Boolean(savedProfileData?.whatsappCustomApiKeySet ?? prev.whatsappCustomApiKeySet),
         ...(updatedPs
           ? {
               paymentSettings: {
@@ -385,6 +391,9 @@ export default function SettingsPage() {
         status: form.status,
         secureQr: form.secureQr,
         isRepeatingCustomerDiscountEnabled: form.isRepeatingCustomerDiscountEnabled,
+        whatsappBillEnabled: form.whatsappBillEnabled,
+        whatsappProviderType: form.whatsappProviderType,
+        whatsappCustomApiKeySet: Boolean(savedProfileData?.whatsappCustomApiKeySet ?? form.whatsappCustomApiKeySet),
         customizations: form.customizations,
       };
       sessionStorage.setItem("admin_profile", JSON.stringify(updatedProfile));
@@ -623,62 +632,10 @@ export default function SettingsPage() {
                       Automated WhatsApp Bills
                     </label>
                     <p className="text-xs text-gray-500 dark:text-zinc-400 dark:text-zinc-500 leading-relaxed">
-                      Automatically send the final bill to the customer&apos;s WhatsApp number in the background immediately after payment is completed.
+                      Automatically send the final bill to the customer&apos;s WhatsApp number immediately after payment is completed (only delivered platform bills are billed).
                     </p>
                   </div>
                 </div>
-
-                {form.whatsappBillEnabled && (
-                  <div className="pl-7 pt-2 border-t border-emerald-200/30 space-y-4">
-                    <div>
-                      <label className="block text-xs font-medium mb-2 text-gray-700 dark:text-zinc-300">
-                        Select WhatsApp Provider
-                      </label>
-                      <div className="flex gap-4">
-                        <label className="flex items-center gap-2 text-sm cursor-pointer">
-                          <input
-                            type="radio"
-                            name="whatsappProviderType"
-                            value="platform"
-                            checked={form.whatsappProviderType === "platform"}
-                            onChange={(e) => setForm({ ...form, whatsappProviderType: e.target.value })}
-                            className="text-brand-600 focus:ring-brand-500"
-                          />
-                          Platform Provided (Billed Monthly)
-                        </label>
-                        <label className="flex items-center gap-2 text-sm cursor-pointer">
-                          <input
-                            type="radio"
-                            name="whatsappProviderType"
-                            value="custom"
-                            checked={form.whatsappProviderType === "custom"}
-                            onChange={(e) => setForm({ ...form, whatsappProviderType: e.target.value })}
-                            className="text-brand-600 focus:ring-brand-500"
-                          />
-                          Custom Interakt API
-                        </label>
-                      </div>
-                    </div>
-
-                    {form.whatsappProviderType === "custom" && (
-                      <div className="animate-in fade-in slide-in-from-top-1 duration-200">
-                        <label className="block text-xs font-medium mb-1 text-gray-700 dark:text-zinc-300">
-                          Custom Interakt API Key
-                        </label>
-                        <input
-                          type="text"
-                          value={form.whatsappCustomApiKey || ""}
-                          onChange={(e) => setForm({ ...form, whatsappCustomApiKey: e.target.value })}
-                          className="w-full border border-emerald-200 dark:border-zinc-700 rounded-lg px-3 py-2 text-sm bg-white dark:bg-zinc-900"
-                          placeholder="Paste your Interakt Base64 API Key here..."
-                        />
-                        <p className="text-[10px] text-gray-500 mt-1">
-                          Using a custom API key means you will cover your own messaging costs directly with Interakt.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             
             <div>

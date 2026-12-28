@@ -108,9 +108,9 @@ export default function AdminPage() {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [newPayment, setNewPayment] = useState({ amount: "", method: "upi", notes: "" });
   const [whatsappUsage, setWhatsappUsage] = useState<Record<string, { platform: number, custom: number }>>({});
-  const [platformSettings, setPlatformSettings] = useState<{ whatsapp_api_key: string | null, whatsapp_rate?: number }>({ whatsapp_api_key: null });
+  const [platformSettings, setPlatformSettings] = useState<{ whatsapp_phone_number_id?: string | null; whatsapp_api_key_set?: boolean; whatsapp_rate?: number }>({ whatsapp_phone_number_id: null, whatsapp_api_key_set: false });
   const [showPlatformModal, setShowPlatformModal] = useState(false);
-  const [platformForm, setPlatformForm] = useState({ whatsapp_api_key: "", whatsapp_rate: "0", password: "" });
+  const [platformForm, setPlatformForm] = useState({ whatsapp_phone_number_id: "", whatsapp_access_token: "", whatsapp_rate: "0", password: "" });
 
   async function loadData() {
     const [hotelsRes, statsRes, broadcastsRes, whatsappRes, platformRes, orgsRes] = await Promise.all([
@@ -134,7 +134,8 @@ export default function AdminPage() {
       const data = await platformRes.json();
       setPlatformSettings(data);
       setPlatformForm({ 
-        whatsapp_api_key: data?.whatsapp_api_key || "", 
+        whatsapp_phone_number_id: data?.whatsapp_phone_number_id || "",
+        whatsapp_access_token: "", 
         whatsapp_rate: data?.whatsapp_rate !== undefined ? String(data.whatsapp_rate) : "0",
         password: "" 
       });
@@ -304,7 +305,12 @@ export default function AdminPage() {
     if (res.ok) {
       alert("Platform settings saved securely!");
       setShowPlatformModal(false);
-      setPlatformForm({ ...platformForm, password: "" });
+      setPlatformForm({
+        whatsapp_phone_number_id: platformForm.whatsapp_phone_number_id,
+        whatsapp_access_token: "",
+        whatsapp_rate: platformForm.whatsapp_rate,
+        password: "",
+      });
       loadData();
     } else {
       alert(data.error || "Failed to save settings");
@@ -671,13 +677,16 @@ export default function AdminPage() {
             <div>
               <h3 className="font-medium text-lg mb-1">Platform Settings</h3>
               <p className="text-sm text-gray-500 mb-2">
-                Configure Global WhatsApp API key and Markup rate.
+                Configure Global Meta WhatsApp Cloud API credentials and message rate.
               </p>
-              <div className="flex items-center gap-4 mt-3">
-                {platformSettings?.whatsapp_api_key ? (
-                  <Badge variant="active">API Configured</Badge>
+              <div className="flex flex-wrap items-center gap-3 mt-3">
+                {platformSettings?.whatsapp_api_key_set && platformSettings?.whatsapp_phone_number_id ? (
+                  <Badge variant="active">Meta API Configured</Badge>
                 ) : (
                   <Badge variant="suspended">API Not configured</Badge>
+                )}
+                {platformSettings?.whatsapp_phone_number_id && (
+                  <Badge variant="secondary">Phone ID: {platformSettings.whatsapp_phone_number_id}</Badge>
                 )}
                 {platformSettings?.whatsapp_rate !== undefined && (
                   <Badge variant="secondary">Rate: {formatINR(platformSettings.whatsapp_rate)} / msg</Badge>
@@ -879,15 +888,36 @@ export default function AdminPage() {
             These are global platform API keys. Enter your Super Admin password to verify your identity and save changes.
           </p>
           <div>
-            <label className="block text-sm font-medium mb-1">WhatsApp API Key</label>
+            <label className="block text-sm font-medium mb-1">Meta Phone Number ID</label>
             <input
               type="text"
               autoComplete="off"
-              value={platformForm.whatsapp_api_key}
-              onChange={(e) => setPlatformForm({ ...platformForm, whatsapp_api_key: e.target.value })}
-              placeholder="Twilio SID:Token OR Interakt Base64"
+              value={platformForm.whatsapp_phone_number_id}
+              onChange={(e) => setPlatformForm({ ...platformForm, whatsapp_phone_number_id: e.target.value })}
+              placeholder="e.g. 123456789012345"
               className="w-full border rounded-lg px-3 py-2 dark:bg-zinc-900 dark:border-zinc-700/80 font-mono text-sm"
             />
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-sm font-medium">Meta Access Token</label>
+              {platformSettings?.whatsapp_api_key_set && (
+                <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                  Token Configured
+                </span>
+              )}
+            </div>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={platformForm.whatsapp_access_token}
+              onChange={(e) => setPlatformForm({ ...platformForm, whatsapp_access_token: e.target.value })}
+              placeholder={platformSettings?.whatsapp_api_key_set ? "•••••••••••••••• (Saved — leave blank to keep current)" : "Paste your Meta permanent Access Token"}
+              className="w-full border rounded-lg px-3 py-2 dark:bg-zinc-900 dark:border-zinc-700/80 font-mono text-sm"
+            />
+            <p className="text-[11px] text-gray-500 mt-1">
+              Encrypted server-side with AES-256-GCM and never returned to the browser.
+            </p>
           </div>
             <div>
               <label className="block text-sm font-medium mb-1">WhatsApp Message Rate (₹)</label>
