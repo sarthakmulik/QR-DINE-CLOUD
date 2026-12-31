@@ -13,6 +13,7 @@ import { usePlan } from "@/lib/contexts/plan-context";
 import { themePresets, qsThemePresets, generateBrandColors } from "@/lib/theme";
 import { WelcomeAnimationSettings } from "@/components/admin/WelcomeAnimationSettings";
 import { NativePrinterSettings } from "@/components/dashboard/settings/native-printer-settings";
+import { WhatsappSettingsCard } from "@/components/dashboard/settings/whatsapp-settings-card";
 
 export default function SettingsPage() {
   const { currentPlan } = usePlan();
@@ -618,25 +619,11 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            <div className="bg-emerald-50/40 border border-emerald-200/50 rounded-2xl p-3 sm:p-4 space-y-4">
-                <div className="flex items-start gap-3">
-                  <input
-                    type="checkbox"
-                    id="whatsappBillEnabled"
-                    checked={form.whatsappBillEnabled || false}
-                    onChange={(e) => setForm({ ...form, whatsappBillEnabled: e.target.checked })}
-                    className="mt-1.5 h-4 w-4 rounded border-gray-300 dark:border-zinc-700 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="space-y-1">
-                    <label htmlFor="whatsappBillEnabled" className="block text-sm font-bold text-gray-800 dark:text-zinc-200 cursor-pointer">
-                      Automated WhatsApp Bills
-                    </label>
-                    <p className="text-xs text-gray-500 dark:text-zinc-400 dark:text-zinc-500 leading-relaxed">
-                      Automatically send the final bill to the customer&apos;s WhatsApp number immediately after payment is completed (only delivered platform bills are billed).
-                    </p>
-                  </div>
-                </div>
-              </div>
+            <WhatsappSettingsCard
+              onBillEnabledChange={(enabled) =>
+                setForm((prev: any) => ({ ...prev, whatsappBillEnabled: enabled }))
+              }
+            />
             
             <div>
               <label className="block text-sm font-medium mb-1">

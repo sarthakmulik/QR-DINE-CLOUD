@@ -31,7 +31,7 @@ import {
 } from "@/lib/meta-webhook";
 import { GET as billingCronGet } from "@/app/api/cron/billing-reminders/route";
 
-function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void> | void) {
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
   const prev: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(vars)) {
     prev[k] = process.env[k];
@@ -46,8 +46,8 @@ function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<voi
   };
   try {
     const res = fn();
-    if (res && typeof (res as Promise<void>).then === "function") {
-      return (res as Promise<void>).finally(restore);
+    if (res && typeof (res as any).then === "function") {
+      return (res as any).finally(restore) as T;
     }
     restore();
     return res;
@@ -224,6 +224,7 @@ const sampleSession: TableSession = {
   tax_amount: 20,
   total: 420,
   payment_method: "UPI",
+  payment_reference: null,
   closed_at: "2026-12-01T11:00:00.000Z",
   customer_count: 2,
   coupon_code: null,

@@ -61,6 +61,15 @@ interface Hotel {
   lastPaymentDate: string | null;
   nextDueDate: string | null;
   loginEmail: string;
+  whatsappProviderType?: "platform" | "custom";
+  whatsappBillEnabled?: boolean;
+  whatsappConnectionStatus?: "disconnected" | "connected" | "needs_pin" | "error";
+  whatsappDisplayPhone?: string | null;
+  whatsappPhoneNumberId?: string | null;
+  whatsappWabaId?: string | null;
+  whatsappAccessTokenSet?: boolean;
+  whatsappPaused?: boolean;
+  whatsappTemplatesStatus?: Record<string, { name: string; status: string; error?: string | null }>;
 }
 
 interface Stats {
@@ -107,7 +116,19 @@ export default function AdminPage() {
   const [billingHotel, setBillingHotel] = useState<Hotel | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [newPayment, setNewPayment] = useState({ amount: "", method: "upi", notes: "" });
-  const [whatsappUsage, setWhatsappUsage] = useState<Record<string, { platform: number, custom: number }>>({});
+  const [whatsappUsage, setWhatsappUsage] = useState<
+    Record<string, { platform: number; custom: number; accepted?: number; delivered?: number; failed?: number }>
+  >({});
+  const [waAssistHotel, setWaAssistHotel] = useState<Hotel | null>(null);
+  const [waAssistForm, setWaAssistForm] = useState({
+    accessToken: "",
+    phoneNumberId: "",
+    wabaId: "",
+    twoStepPin: "",
+    testPhone: "",
+  });
+  const [waAssistBusy, setWaAssistBusy] = useState(false);
+  const [waAssistFeedback, setWaAssistFeedback] = useState<string | null>(null);
   const [platformSettings, setPlatformSettings] = useState<{ whatsapp_phone_number_id?: string | null; whatsapp_api_key_set?: boolean; whatsapp_rate?: number }>({ whatsapp_phone_number_id: null, whatsapp_api_key_set: false });
   const [showPlatformModal, setShowPlatformModal] = useState(false);
   const [platformForm, setPlatformForm] = useState({ whatsapp_phone_number_id: "", whatsapp_access_token: "", whatsapp_rate: "0", password: "" });
@@ -488,28 +509,75 @@ export default function AdminPage() {
                   })()}
                 </td>
                 <td className="px-4 py-3 dark:text-zinc-300">
-                  {whatsappUsage[hotel.id] ? (
-                    <div className="flex flex-col gap-1">
-                      {whatsappUsage[hotel.id].platform > 0 && (
-                        <Badge variant="active" className="text-[10px] px-1.5 py-0 bg-blue-50 text-blue-700 border-blue-200">
-                          {whatsappUsage[hotel.id].platform} Platform {platformSettings?.whatsapp_rate ? `(${formatINR(whatsappUsage[hotel.id].platform * platformSettings.whatsapp_rate)})` : ""}
+                  <div className="flex flex-col gap-1 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                        {hotel.whatsappProviderType === "custom" ? "My own" : "QR Dine"}
+                      </Badge>
+                      <Badge
+                        variant={hotel.whatsappConnectionStatus === "connected" ? "active" : "suspended"}
+                        className="text-[10px] px-1.5 py-0"
+                      >
+                        {hotel.whatsappConnectionStatus || "disconnected"}
+                      </Badge>
+                      {hotel.whatsappPaused && (
+                        <Badge variant="suspended" className="text-[10px] px-1.5 py-0">
+                          Paused
                         </Badge>
-                      )}
-                      {whatsappUsage[hotel.id].custom > 0 && (
-                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                          {whatsappUsage[hotel.id].custom} Custom
-                        </Badge>
-                      )}
-                      {whatsappUsage[hotel.id].platform === 0 && whatsappUsage[hotel.id].custom === 0 && (
-                        <span className="text-xs text-gray-400">-</span>
                       )}
                     </div>
-                  ) : (
-                    <span className="text-xs text-gray-400">-</span>
-                  )}
+                    {hotel.whatsappTemplatesStatus?.bill?.status && (
+                      <span className="text-[10px] text-gray-500">
+                        Bill: {hotel.whatsappTemplatesStatus.bill.status}
+                        {hotel.whatsappTemplatesStatus?.promo?.status
+                          ? ` • Promo: ${hotel.whatsappTemplatesStatus.promo.status}`
+                          : ""}
+                      </span>
+                    )}
+                    {whatsappUsage[hotel.id] && (
+                      <span className="text-[10px] text-gray-500">
+                        {(whatsappUsage[hotel.id].accepted || 0) + (whatsappUsage[hotel.id].delivered || 0)} sent •{" "}
+                        {whatsappUsage[hotel.id].failed || 0} failed
+                        {whatsappUsage[hotel.id].platform > 0 && platformSettings?.whatsapp_rate
+                          ? ` • ${formatINR(whatsappUsage[hotel.id].platform * platformSettings.whatsapp_rate)}`
+                          : ""}
+                      </span>
+                    )}
+                  </div>
                 </td>
                 <td className="px-4 py-3">
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setWaAssistHotel(hotel);
+                        setWaAssistFeedback(null);
+                        setWaAssistForm({
+                          accessToken: "",
+                          phoneNumberId: hotel.whatsappPhoneNumberId || "",
+                          wabaId: hotel.whatsappWabaId || "",
+                          twoStepPin: "",
+                          testPhone: hotel.ownerPhone || "",
+                        });
+                      }}
+                    >
+                      WA Setup
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={async () => {
+                        const res = await fetch(`/api/admin/hotels/${hotel.id}/whatsapp`, {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ paused: !hotel.whatsappPaused }),
+                        });
+                        if (res.ok) loadData();
+                      }}
+                    >
+                      {hotel.whatsappPaused ? "Resume WA" : "Pause WA"}
+                    </Button>
                     <Button
                       size="sm"
                       variant="secondary"
@@ -944,6 +1012,165 @@ export default function AdminPage() {
           />
           <Button type="submit" className="w-full">Save API Keys securely</Button>
         </form>
+      </Modal>
+
+      <Modal
+        open={!!waAssistHotel}
+        onClose={() => {
+          setWaAssistHotel(null);
+          setWaAssistFeedback(null);
+        }}
+        title={waAssistHotel ? `WhatsApp Setup — ${waAssistHotel.name}` : "WhatsApp Setup"}
+      >
+        {waAssistHotel && (
+          <div className="space-y-4 text-sm">
+            <p className="text-xs text-gray-500">
+              Assist this hotel in connecting Mode A (&ldquo;My own WhatsApp&rdquo;). Tokens are encrypted server-side and never displayed back.
+            </p>
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Meta Access Token {waAssistHotel.whatsappAccessTokenSet ? "(Saved — leave blank to keep)" : ""}
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={waAssistForm.accessToken}
+                onChange={(e) => setWaAssistForm({ ...waAssistForm, accessToken: e.target.value })}
+                placeholder={waAssistHotel.whatsappAccessTokenSet ? "•••••••••••• (Saved)" : "Paste permanent Meta token"}
+                className="w-full border rounded-lg px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Phone Number ID</label>
+                <input
+                  type="text"
+                  value={waAssistForm.phoneNumberId}
+                  onChange={(e) => setWaAssistForm({ ...waAssistForm, phoneNumberId: e.target.value })}
+                  placeholder="1551530704707159"
+                  className="w-full border rounded-lg px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">WhatsApp Business Account ID</label>
+                <input
+                  type="text"
+                  value={waAssistForm.wabaId}
+                  onChange={(e) => setWaAssistForm({ ...waAssistForm, wabaId: e.target.value })}
+                  placeholder="102938475610293"
+                  className="w-full border rounded-lg px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 font-mono"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">6-digit Two-Step PIN (only if already set in Meta)</label>
+              <input
+                type="password"
+                maxLength={6}
+                value={waAssistForm.twoStepPin}
+                onChange={(e) => setWaAssistForm({ ...waAssistForm, twoStepPin: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+                placeholder="Optional 6-digit PIN"
+                className="w-full sm:w-48 border rounded-lg px-3 py-2 text-sm dark:bg-zinc-900 dark:border-zinc-700 font-mono"
+              />
+            </div>
+            {waAssistFeedback && (
+              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+                {waAssistFeedback}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                disabled={waAssistBusy}
+                onClick={async () => {
+                  setWaAssistBusy(true);
+                  setWaAssistFeedback(null);
+                  try {
+                    const res = await fetch(`/api/admin/hotels/${waAssistHotel.id}/whatsapp`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        action: "connect",
+                        accessToken: waAssistForm.accessToken.trim() || undefined,
+                        phoneNumberId: waAssistForm.phoneNumberId.trim(),
+                        wabaId: waAssistForm.wabaId.trim(),
+                        twoStepPin: waAssistForm.twoStepPin.trim() || undefined,
+                      }),
+                    });
+                    const d = await res.json();
+                    if (!res.ok || !d?.ok) {
+                      setWaAssistFeedback(d?.error || "Connection failed");
+                    } else {
+                      setWaAssistFeedback("Connected & templates synced!");
+                      setWaAssistForm((p) => ({ ...p, accessToken: "", twoStepPin: "" }));
+                      loadData();
+                    }
+                  } finally {
+                    setWaAssistBusy(false);
+                  }
+                }}
+              >
+                {waAssistBusy ? "Working..." : "Connect Hotel WhatsApp"}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={waAssistBusy}
+                onClick={async () => {
+                  setWaAssistBusy(true);
+                  setWaAssistFeedback(null);
+                  try {
+                    const res = await fetch(`/api/admin/hotels/${waAssistHotel.id}/whatsapp`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "refresh" }),
+                    });
+                    const d = await res.json();
+                    setWaAssistFeedback(res.ok ? "Status refreshed from Meta." : d?.error || "Refresh failed");
+                    if (res.ok) loadData();
+                  } finally {
+                    setWaAssistBusy(false);
+                  }
+                }}
+              >
+                Refresh Templates
+              </Button>
+            </div>
+            <div className="pt-2 border-t border-gray-100 dark:border-zinc-800 flex gap-2">
+              <input
+                type="tel"
+                value={waAssistForm.testPhone}
+                onChange={(e) => setWaAssistForm({ ...waAssistForm, testPhone: e.target.value })}
+                placeholder="Test phone (+91...)"
+                className="flex-1 border rounded-lg px-3 py-1.5 text-xs dark:bg-zinc-900 dark:border-zinc-700"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={waAssistBusy || !waAssistForm.testPhone.trim()}
+                onClick={async () => {
+                  setWaAssistBusy(true);
+                  setWaAssistFeedback(null);
+                  try {
+                    const res = await fetch(`/api/admin/hotels/${waAssistHotel.id}/whatsapp`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "test", phoneNumber: waAssistForm.testPhone.trim() }),
+                    });
+                    const d = await res.json();
+                    setWaAssistFeedback(d?.note || d?.error || (res.ok ? "Test sent" : "Test failed"));
+                    if (res.ok) loadData();
+                  } finally {
+                    setWaAssistBusy(false);
+                  }
+                }}
+              >
+                Send Test
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

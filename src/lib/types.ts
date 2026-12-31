@@ -6,6 +6,15 @@ export type HotelStatus = "active" | "paused" | "suspended";
 export type ServiceType = "dine_in" | "quick_service";
 export type SessionStatus = "draft" | "payment_pending" | "open" | "checkout_initiated" | "bill_printed" | "closed" | "ready_for_pickup" | "cancelled";
 export type PaymentMethod = "Cash" | "UPI" | "Card";
+export type WhatsappConnectionStatus = "disconnected" | "connected" | "needs_pin" | "error";
+
+export interface WhatsappTemplateStatusInfo {
+  name: string;
+  status: "APPROVED" | "PENDING" | "REJECTED" | "PAUSED" | "DISABLED" | "ERROR" | string;
+  category?: string;
+  language?: string;
+  error?: string | null;
+}
 
 export interface Profile {
   id: string;
@@ -41,6 +50,19 @@ export interface Hotel {
   whatsapp_bill_enabled?: boolean;
   whatsapp_provider_type?: "platform" | "custom" | null;
   whatsapp_custom_api_key?: string | null;
+  whatsapp_waba_id?: string | null;
+  whatsapp_phone_number_id?: string | null;
+  whatsapp_access_token_enc?: string | null;
+  whatsapp_registration_pin_enc?: string | null;
+  whatsapp_connection_status?: WhatsappConnectionStatus | null;
+  whatsapp_connection_error?: string | null;
+  whatsapp_display_phone?: string | null;
+  whatsapp_verified_name?: string | null;
+  whatsapp_quality_rating?: string | null;
+  whatsapp_templates_status?: Record<string, WhatsappTemplateStatusInfo> | null;
+  whatsapp_paused?: boolean | null;
+  whatsapp_last_registered_at?: string | null;
+  whatsapp_connected_at?: string | null;
   secure_qr?: boolean | null;
   quick_service_token?: string | null;
   attendance_qr_token?: string | null;
@@ -273,8 +295,22 @@ export function mapHotel(h: Hotel) {
     upiId: h.upi_id ?? null,
     secureQr: !!h.secure_qr,
     whatsappBillEnabled: !!h.whatsapp_bill_enabled,
-    whatsappProviderType: h.whatsapp_provider_type ?? "platform",
-    whatsappCustomApiKeySet: Boolean(h.whatsapp_custom_api_key && h.whatsapp_custom_api_key.trim().length > 0),
+    whatsappProviderType: h.whatsapp_provider_type === "custom" ? "custom" : "platform",
+    whatsappCustomApiKeySet: Boolean(
+      (h.whatsapp_access_token_enc && h.whatsapp_access_token_enc.trim().length > 0) ||
+      (h.whatsapp_custom_api_key && h.whatsapp_custom_api_key.trim().length > 0)
+    ),
+    whatsappWabaId: h.whatsapp_waba_id ?? null,
+    whatsappPhoneNumberId: h.whatsapp_phone_number_id ?? null,
+    whatsappAccessTokenSet: Boolean(h.whatsapp_access_token_enc && h.whatsapp_access_token_enc.trim().length > 0),
+    whatsappConnectionStatus: h.whatsapp_connection_status ?? "disconnected",
+    whatsappConnectionError: h.whatsapp_connection_error ?? null,
+    whatsappDisplayPhone: h.whatsapp_display_phone ?? null,
+    whatsappVerifiedName: h.whatsapp_verified_name ?? null,
+    whatsappQualityRating: h.whatsapp_quality_rating ?? null,
+    whatsappTemplatesStatus: h.whatsapp_templates_status ?? {},
+    whatsappPaused: !!h.whatsapp_paused,
+    whatsappConnectedAt: h.whatsapp_connected_at ?? null,
     welcomeAnimationEnabled: h.welcome_animation_enabled ?? true,
     welcomeAnimationPreset: h.welcome_animation_preset || "elegant",
     isRepeatingCustomerDiscountEnabled: h.is_repeating_customer_discount_enabled ?? true,

@@ -38,11 +38,22 @@ export function PlanProvider({
   const [attendanceQrToken, setAttendanceQrToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const lastFetchRef = React.useRef<number>(0);
+  const inFlightRef = React.useRef<boolean>(false);
+
   const fetchLatestPlan = useCallback(async (showSpinner = false) => {
     if (!hotelId) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (inFlightRef.current) return;
+
+    const now = Date.now();
+    if (!showSpinner && now - lastFetchRef.current < 3000) return;
+
+    inFlightRef.current = true;
     if (showSpinner) setLoading(true);
     try {
-      const res = await fetch("/api/hotel/profile");
+      const res = await fetch("/api/hotel/profile", { cache: "no-store" });
+      lastFetchRef.current = Date.now();
       if (res.ok) {
         const data = await res.json();
         if (data && data.plan) {
@@ -58,9 +69,10 @@ export function PlanProvider({
           setAttendanceQrToken(data.attendanceQrToken);
         }
       }
-    } catch (err) {
-      console.error("Error fetching hotel plan:", err);
+    } catch {
+      // Ignore transient network / offline / dev-reload aborts on tab focus
     } finally {
+      inFlightRef.current = false;
       if (showSpinner) setLoading(false);
     }
   }, [hotelId]);
@@ -70,7 +82,7 @@ export function PlanProvider({
     fetchLatestPlan(true);
 
     const handleVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
         fetchLatestPlan(false);
       }
     };

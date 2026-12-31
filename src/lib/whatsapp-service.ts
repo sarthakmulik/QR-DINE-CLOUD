@@ -1,11 +1,12 @@
 import { Hotel, SessionItem, TableSession } from "./types";
 import { formatINR, getAppUrl } from "./utils";
 import { createAdminClient } from "./supabase/admin";
-import { decodeMetaWhatsappConfig } from "./whatsapp-crypto";
+import { decodeMetaWhatsappConfig, decryptWhatsappSecret } from "./whatsapp-crypto";
 
 export type WhatsappProviderType = "platform" | "custom";
 export type WhatsappGateway = "meta" | "twilio";
 export type WhatsappLogStatus = "accepted" | "delivered" | "failed" | "skipped";
+export type WhatsappMessageCategory = "bill" | "promotion" | "owner_event" | "test";
 
 // Meta Graph API v26.0 (released July 29, 2026; supported into 2028)
 export const DEFAULT_META_GRAPH_API_VERSION = "v26.0";
@@ -47,6 +48,7 @@ export function getMetaGraphApiVersion(): string {
 /**
  * Selects the outbound WhatsApp gateway explicitly:
  * - Production ALWAYS uses Meta Cloud API.
+ * - Custom hotel Mode A ("My own WhatsApp") ALWAYS uses Meta Cloud API.
  * - Outside production, Twilio Sandbox is used ONLY when `WHATSAPP_PLATFORM_PROVIDER=twilio`
  *   is explicitly set for platform messages (reads strictly from TWILIO_* env vars).
  */
@@ -75,7 +77,7 @@ export function getWhatsappTemplateNames() {
   };
 }
 
-function normalizePhone(rawPhone: string): {
+export function normalizePhone(rawPhone: string): {
   valid: boolean;
   countryCode: string;
   localNumber: string;
@@ -153,6 +155,7 @@ export function sanitizeWhatsappError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err || "Unknown WhatsApp error");
   return msg
     .replace(/\+?\d[\d\s-]{6,}\d/g, "[redacted]")
+    .replace(/EAA[A-Za-z0-9_-]{10,}/g, "[redacted_token]")
     .slice(0, 240);
 }
 
@@ -164,19 +167,51 @@ type ResolvedCredentials =
 async function resolveGatewayCredentials(
   sb: any,
   providerType: WhatsappProviderType,
-  gateway: WhatsappGateway
+  gateway: WhatsappGateway,
+  hotel?: Hotel | null
 ): Promise<ResolvedCredentials> {
-  // Custom per-hotel Meta Cloud accounts are hidden until Embedded Signup / multi-tenant app verification is added.
-  if (providerType === "custom") {
+  if (hotel?.whatsapp_paused) {
     return {
       ok: false,
       skipped: true,
-      error: "Custom WhatsApp accounts are not enabled; skipped sending.",
+      error: "WhatsApp is paused for this restaurant; skipped sending.",
     };
   }
 
+  // Mode A ("My own WhatsApp"): strictly uses ONLY this hotel's encrypted Meta credentials (never falls back!)
+  if (providerType === "custom") {
+    const phoneNumberId = hotel?.whatsapp_phone_number_id?.trim() || "";
+    const encToken = hotel?.whatsapp_access_token_enc?.trim() || "";
+    const connStatus = hotel?.whatsapp_connection_status || "disconnected";
+
+    if (!phoneNumberId || !encToken || connStatus !== "connected") {
+      return {
+        ok: false,
+        skipped: true,
+        error: "Hotel WhatsApp (My own WhatsApp) is not connected; skipped sending.",
+      };
+    }
+
+    try {
+      const accessToken = decryptWhatsappSecret(encToken);
+      return {
+        ok: true,
+        gateway: "meta",
+        phoneNumberId,
+        accessToken,
+      };
+    } catch (err) {
+      console.error("[WhatsApp Service] Custom token decrypt failed:", sanitizeWhatsappError(err));
+      return {
+        ok: false,
+        skipped: true,
+        error: "Could not decrypt hotel WhatsApp token; skipped sending.",
+      };
+    }
+  }
+
+  // Dev-only Twilio Sandbox (platform sends outside production when WHATSAPP_PLATFORM_PROVIDER=twilio)
   if (gateway === "twilio") {
-    // Twilio Sandbox reads ONLY from TWILIO env vars — never from platform_settings or hotel rows.
     const accountSid = process.env.TWILIO_ACCOUNT_SID?.trim() || "";
     const authToken = process.env.TWILIO_AUTH_TOKEN?.trim() || "";
     if (!accountSid || !authToken) {
@@ -189,7 +224,7 @@ async function resolveGatewayCredentials(
     return { ok: true, gateway: "twilio", accountSid, authToken };
   }
 
-  // Meta Cloud API: env vars first, otherwise encrypted server-side platform_settings.whatsapp_api_key
+  // Mode B ("QR Dine WhatsApp" platform sends): env vars OR encrypted platform_settings.whatsapp_api_key
   const envToken = process.env.META_WHATSAPP_ACCESS_TOKEN?.trim() || "";
   const envPhoneId = process.env.META_WHATSAPP_PHONE_NUMBER_ID?.trim() || "";
   if (envToken && envPhoneId) {
@@ -203,7 +238,7 @@ async function resolveGatewayCredentials(
 
   const { data: settings } = await sb
     .from("platform_settings")
-    .select("whatsapp_api_key")
+    .select("whatsapp_api_key, whatsapp_connected")
     .eq("id", "00000000-0000-0000-0000-000000000001")
     .maybeSingle();
 
@@ -226,8 +261,25 @@ async function resolveGatewayCredentials(
   return {
     ok: false,
     skipped: true,
-    error: "Meta WhatsApp Cloud API is not configured; skipped sending.",
+    error: "QR Dine WhatsApp is not configured yet; skipped sending.",
   };
+}
+
+async function resolveHotelNameSnapshot(
+  sb: any,
+  hotelId: string | null,
+  providedName?: string | null
+): Promise<string | null> {
+  if (providedName && providedName.trim()) {
+    return providedName.trim();
+  }
+  if (!hotelId) return null;
+  try {
+    const { data } = await sb.from("hotels").select("name").eq("id", hotelId).maybeSingle();
+    return data?.name ? String(data.name).trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -238,8 +290,10 @@ async function insertAndReconcileWhatsappLog(
   sb: any,
   entry: {
     hotel_id: string | null;
+    hotel_name_snapshot: string | null;
     session_id?: string | null;
     provider_type: WhatsappProviderType;
+    message_category: WhatsappMessageCategory;
     status: "accepted" | "failed";
     provider_message_id: string | null;
     phone_number_id: string | null;
@@ -249,7 +303,7 @@ async function insertAndReconcileWhatsappLog(
   }
 ): Promise<{ status: "accepted" | "delivered" | "failed"; billable: boolean }> {
   let finalStatus: "accepted" | "delivered" | "failed" = entry.status;
-  // Never mark a message billable until the signed Meta delivery webhook confirms `delivered`.
+  // Never mark a message billable until the signed platform webhook confirms `delivered` for a platform bill.
   let finalBillable = false;
 
   try {
@@ -257,8 +311,10 @@ async function insertAndReconcileWhatsappLog(
       .from("whatsapp_logs")
       .insert({
         hotel_id: entry.hotel_id,
+        hotel_name_snapshot: entry.hotel_name_snapshot,
         session_id: entry.session_id ?? null,
         provider_type: entry.provider_type,
+        message_category: entry.message_category,
         status: entry.status,
         billable: false,
         provider_message_id: entry.provider_message_id,
@@ -269,7 +325,9 @@ async function insertAndReconcileWhatsappLog(
       .select("id, status, billable")
       .maybeSingle();
 
+    // Only Mode B ("platform") receives Meta webhooks. Mode A ("custom") stays at "accepted".
     if (
+      entry.provider_type === "platform" &&
       entry.status === "accepted" &&
       entry.provider_message_id &&
       entry.phone_number_id
@@ -348,22 +406,25 @@ export interface SendTemplateInput {
   phoneNumber: string;
   templateName: string;
   bodyValues: string[];
+  buttonUrlSuffix?: string;
   hotel?: Hotel | null;
   hotelId?: string | null;
+  hotelNameSnapshot?: string | null;
   sessionId?: string | null;
   isBill?: boolean;
+  messageCategory?: WhatsappMessageCategory;
   languageCode?: string;
   twilioContentSid?: string;
   twilioFallbackText?: string;
 }
 
 /**
- * Sends an approved WhatsApp template via Meta Cloud API in production
- * (or Twilio Sandbox in non-production when `WHATSAPP_PLATFORM_PROVIDER=twilio`).
+ * Sends an approved WhatsApp template via Meta Cloud API (Mode A hotel credentials or Mode B platform credentials),
+ * or Twilio Sandbox in non-production when `WHATSAPP_PLATFORM_PROVIDER=twilio`.
  *
- * - If WhatsApp is not configured, skips sending and bills nothing.
- * - Responses without a message ID count as `"failed"`.
- * - Bills become `billable: true` only when the signed Meta delivery webhook confirms `"delivered"`.
+ * - Never falls back across modes or hotels.
+ * - If WhatsApp is unconfigured or paused, skips sending and bills nothing.
+ * - Mode A stops at `"accepted"` (`billable = false`); Mode B bills bills only on webhook `"delivered"`.
  */
 export async function sendWhatsappTemplateMessage(
   input: SendTemplateInput,
@@ -378,10 +439,11 @@ export async function sendWhatsappTemplateMessage(
     input.hotel?.whatsapp_provider_type === "custom" ? "custom" : "platform";
   const gateway = resolveWhatsappGateway(providerType, isProduction);
   const templateName = (input.templateName || "").trim();
-  const isBill = Boolean(input.isBill);
+  const messageCategory: WhatsappMessageCategory =
+    input.messageCategory ?? (input.isBill ? "bill" : "owner_event");
+  const isBill = Boolean(input.isBill) && messageCategory === "bill";
 
-  // Skip cleanly without failing/billing if WhatsApp credentials are not configured
-  const credRes = await resolveGatewayCredentials(sb, providerType, gateway);
+  const credRes = await resolveGatewayCredentials(sb, providerType, gateway, input.hotel);
   if (!credRes.ok) {
     return {
       ok: false,
@@ -396,13 +458,21 @@ export async function sendWhatsappTemplateMessage(
     };
   }
 
+  const hotelNameSnapshot = await resolveHotelNameSnapshot(
+    sb,
+    hotelId,
+    input.hotel?.name ?? input.hotelNameSnapshot
+  );
+
   const phone = normalizePhone(input.phoneNumber);
   if (!phone.valid) {
     const errMsg = "Invalid or missing recipient phone number.";
     await insertAndReconcileWhatsappLog(sb, {
       hotel_id: hotelId,
+      hotel_name_snapshot: hotelNameSnapshot,
       session_id: input.sessionId ?? null,
       provider_type: providerType,
+      message_category: messageCategory,
       status: "failed",
       provider_message_id: null,
       phone_number_id: credRes.gateway === "meta" ? credRes.phoneNumberId : null,
@@ -426,8 +496,10 @@ export async function sendWhatsappTemplateMessage(
     const errMsg = "Missing WhatsApp template name.";
     await insertAndReconcileWhatsappLog(sb, {
       hotel_id: hotelId,
+      hotel_name_snapshot: hotelNameSnapshot,
       session_id: input.sessionId ?? null,
       provider_type: providerType,
+      message_category: messageCategory,
       status: "failed",
       provider_message_id: null,
       phone_number_id: credRes.gateway === "meta" ? credRes.phoneNumberId : null,
@@ -507,7 +579,6 @@ export async function sendWhatsappTemplateMessage(
       providerMessageId = sid;
       status = "accepted";
     } else {
-      // Meta WhatsApp Cloud API (approved template messages only; never free-form text)
       const version = getMetaGraphApiVersion();
       const languageCode =
         (input.languageCode || process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en").trim() || "en";
@@ -517,13 +588,23 @@ export async function sendWhatsappTemplateMessage(
         language: { code: languageCode },
       };
 
+      const components: any[] = [];
       if (sanitizedValues.length > 0) {
-        templateObj.components = [
-          {
-            type: "body",
-            parameters: sanitizedValues.map((text) => ({ type: "text", text })),
-          },
-        ];
+        components.push({
+          type: "body",
+          parameters: sanitizedValues.map((text) => ({ type: "text", text })),
+        });
+      }
+      if (input.buttonUrlSuffix && input.buttonUrlSuffix.trim()) {
+        components.push({
+          type: "button",
+          sub_type: "url",
+          index: "0",
+          parameters: [{ type: "text", text: input.buttonUrlSuffix.trim() }],
+        });
+      }
+      if (components.length > 0) {
+        templateObj.components = components;
       }
 
       const response = await fetchFn(
@@ -576,8 +657,10 @@ export async function sendWhatsappTemplateMessage(
 
   const reconciled = await insertAndReconcileWhatsappLog(sb, {
     hotel_id: hotelId,
+    hotel_name_snapshot: hotelNameSnapshot,
     session_id: input.sessionId ?? null,
     provider_type: providerType,
+    message_category: messageCategory,
     status,
     provider_message_id: providerMessageId,
     phone_number_id: phoneNumberId,
@@ -629,8 +712,10 @@ export async function sendWhatsappBill(
       bodyValues: [hotelName, orderRef, totalText, billUrl],
       hotel: hotel ?? null,
       hotelId: hotel?.id ?? session.hotel_id ?? null,
+      hotelNameSnapshot: hotel?.name ?? null,
       sessionId: session.id,
       isBill: true,
+      messageCategory: "bill",
       twilioContentSid: process.env.TWILIO_BILL_CONTENT_SID,
       twilioFallbackText: `Bill from ${hotelName} | Order ${orderRef} | Total ${totalText} | ${billUrl}`,
     },
