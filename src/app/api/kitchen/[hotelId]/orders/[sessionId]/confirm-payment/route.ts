@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyKitchenToken } from "@/lib/staff-tokens";
+import { assignOrderNumber } from "@/lib/session-service";
+import { enqueueAndKickWhatsappBill } from "@/lib/whatsapp-outbox";
 import { revalidateTag } from "next/cache";
 
 export async function POST(
@@ -35,7 +37,7 @@ export async function POST(
     // Verify session
     const { data: session, error: sessionErr } = await sb
       .from("table_sessions")
-      .select("id, status")
+      .select("id, status, customer_phone, total, order_type, payment_method, order_number")
       .eq("id", sessionId)
       .eq("hotel_id", hotelId)
       .single();
@@ -47,15 +49,36 @@ export async function POST(
     if (session.status !== "payment_pending") {
       return NextResponse.json({ error: "Order is not awaiting payment" }, { status: 400 });
     }
+
+    const orderNumber = await assignOrderNumber(sessionId);
     
     // Accept payment -> send to kitchen queue
-    const { error: updateErr } = await sb
+    const { data: updated, error: updateErr } = await sb
       .from("table_sessions")
       .update({ status: "open" })
-      .eq("id", sessionId);
+      .eq("id", sessionId)
+      .eq("hotel_id", hotelId)
+      .eq("status", "payment_pending")
+      .select("id")
+      .maybeSingle();
       
     if (updateErr) {
       throw new Error(updateErr.message);
+    }
+    if (!updated) {
+      return NextResponse.json({ error: "Order payment was already processed" }, { status: 409 });
+    }
+
+    if (session.customer_phone) {
+      enqueueAndKickWhatsappBill({
+        sessionId,
+        hotelId,
+        phoneNumber: session.customer_phone,
+        orderNumber,
+        total: Number(session.total || 0),
+        orderType: session.order_type ?? "quick_service",
+        paymentMethod: session.payment_method ?? "Cash",
+      });
     }
     
     revalidateTag(`kitchen-orders-${hotelId}`);

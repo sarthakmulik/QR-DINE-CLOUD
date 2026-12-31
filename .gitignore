@@ -70,3 +70,6 @@ firebase-adminsdk.json
 
 # Graphify local knowledge graph
 /graphify-out/
+
+# Supabase CLI temporary link cache
+/supabase/.temp/

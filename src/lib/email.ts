@@ -72,3 +72,64 @@ export async function sendCredentialsEmail(
 
   return { sent: true, message: "Credentials emailed successfully" };
 }
+
+export interface SendOwnerEventEmailParams {
+  to: string;
+  ownerName?: string | null;
+  hotelName: string;
+  title: string;
+  body: string;
+}
+
+export async function sendOwnerEventEmail(
+  params: SendOwnerEventEmailParams
+): Promise<{ status: "sent" | "skipped" | "failed"; error?: string }> {
+  const to = String(params.to || "").trim();
+  if (!to || !to.includes("@")) {
+    return { status: "skipped", error: "Owner email not configured" };
+  }
+
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    return { status: "skipped", error: "SMTP not configured" };
+  }
+
+  const safeOwnerName = escapeHtml(params.ownerName || "Owner");
+  const safeHotelName = escapeHtml(params.hotelName);
+  const safeTitle = escapeHtml(params.title);
+  const safeBody = escapeHtml(params.body).replace(/\n/g, "<br/>");
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
+      <h2 style="color: #ea580c; margin-bottom: 8px;">${safeTitle}</h2>
+      <p style="margin: 0 0 12px;">Hi ${safeOwnerName},</p>
+      <p style="margin: 0 0 16px;">Update for <strong>${safeHotelName}</strong>:</p>
+      <div style="background: #f9fafb; border: 1px solid #e5e7eb; padding: 16px; border-radius: 10px; line-height: 1.6;">
+        ${safeBody}
+      </div>
+      <p style="color: #6b7280; font-size: 12px; margin-top: 20px;">— QR Dine Cloud</p>
+    </div>
+  `;
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST || "smtp.gmail.com",
+      port: parseInt(process.env.SMTP_PORT || "587", 10),
+      secure: false,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS,
+      },
+    });
+
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || "QR Dine Cloud <noreply@qrdine.app>",
+      to,
+      subject: `[QR Dine Cloud] ${params.title} — ${params.hotelName}`,
+      html,
+    });
+
+    return { status: "sent" };
+  } catch (err: any) {
+    return { status: "failed", error: String(err?.message || "SMTP send failed").slice(0, 200) };
+  }
+}

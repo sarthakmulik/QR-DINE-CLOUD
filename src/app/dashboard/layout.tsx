@@ -7,6 +7,8 @@ import { ImpersonationBanner } from "@/components/dashboard/impersonation-banner
 import { BroadcastBanner } from "@/components/dashboard/broadcast-banner";
 import { NetworkStatus } from "@/components/dashboard/network-status";
 import { PaymentIssuesBanner } from "@/components/dashboard/payment-issues-banner";
+import { OwnerNotificationsBanner } from "@/components/dashboard/owner-notifications-banner";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 import type { Hotel } from "@/lib/types";
 import { PlanProvider } from "@/lib/contexts/plan-context";
 import { PrinterProvider } from "@/components/providers/printer-provider";
@@ -32,15 +34,16 @@ export default async function DashboardLayout({
 
   let hotel: Hotel | null = null;
   let franchiseHotels: { id: string; name: string; address: string | null }[] = [];
+  let promotionsFeatureEnabled = false;
 
   if (user.hotelId) {
     const sb = createAdminClient();
-    const { data } = await sb
-      .from("hotels")
-      .select("*")
-      .eq("id", user.hotelId)
-      .maybeSingle<Hotel>();
-    hotel = data;
+    const [hotelRes, promoFlag] = await Promise.all([
+      sb.from("hotels").select("*").eq("id", user.hotelId).maybeSingle<Hotel>(),
+      isPromotionsFeatureEnabled(sb),
+    ]);
+    hotel = hotelRes.data;
+    promotionsFeatureEnabled = promoFlag;
 
     if (user.role === "hotel_owner") {
       try {
@@ -69,6 +72,7 @@ export default async function DashboardLayout({
               hotelName={hotel?.name || "Restaurant"} 
               hotelId={user.hotelId} 
               franchiseHotels={franchiseHotels}
+              promotionsFeatureEnabled={promotionsFeatureEnabled}
             />
             <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
               {hotel && (hotel.status === "paused" || hotel.status === "suspended") && (
@@ -76,6 +80,7 @@ export default async function DashboardLayout({
               )}
               <main className="flex-1 pt-[calc(3.5rem+1.25rem)] md:pt-0 pb-[calc(4rem+1rem)] md:pb-0 overflow-y-auto overscroll-y-none [scrollbar-gutter:stable]">
               <div className="max-w-7xl mx-auto w-full p-6 md:p-8 animate-fade-in">
+                <OwnerNotificationsBanner />
                 <PaymentIssuesBanner />
                 {children}
               </div>

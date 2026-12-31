@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getOrCreateOpenSession, addItemToSession, recalculateSessionTotals } from "@/lib/session-service";
+import { getOrCreateOpenSession, addItemToSession, recalculateSessionTotals, recordCustomerWhatsappOptIn } from "@/lib/session-service";
+import { normalizePhoneE164 } from "@/lib/phone";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 import type { Hotel, MenuItem, SessionItem, TableSession } from "@/lib/types";
 import { mapPublicHotel, sanitizePublicTableSession } from "@/lib/types";
 import { verifyTableSignature } from "@/lib/crypto";
@@ -35,12 +37,14 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { items, sessionId: expectedSessionId, customerName, customerPhone } = body as { 
+    const { items, sessionId: expectedSessionId, customerName, customerPhone, whatsappOptIn } = body as { 
       items: { menuItemId: string; quantity: number }[], 
       sessionId?: string,
       customerName?: string,
-      customerPhone?: string
+      customerPhone?: string,
+      whatsappOptIn?: boolean
     };
+    const normalizedCustomerPhone = normalizePhoneE164(customerPhone) || undefined;
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: "No items provided" }, { status: 400 });
@@ -97,7 +101,7 @@ export async function POST(
         .in("id", menuItemIds)
         .eq("hotel_id", hotelId)
         .eq("is_available", true),
-      sb.from("hotels").select("status, plan, secure_qr").eq("id", hotelId).maybeSingle(),
+      sb.from("hotels").select("status, plan, secure_qr, whatsapp_promotions_enabled").eq("id", hotelId).maybeSingle(),
     ]);
 
     const { searchParams } = new URL(req.url);
@@ -124,8 +128,21 @@ export async function POST(
       ])
     );
 
-    // Get or create session
-    const sessionResult = await getOrCreateOpenSession(hotelId, tableNumber, expectedSessionId, customerName, customerPhone);
+    // Get or create session (normalized E.164 phone)
+    const sessionResult = await getOrCreateOpenSession(hotelId, tableNumber, expectedSessionId, customerName, normalizedCustomerPhone);
+
+    if (whatsappOptIn === true && normalizedCustomerPhone && hotel.whatsapp_promotions_enabled) {
+      isPromotionsFeatureEnabled(sb)
+        .then((flagOn) => {
+          if (flagOn) {
+            return recordCustomerWhatsappOptIn(
+              { hotelId, phoneNumber: normalizedCustomerPhone, customerName, source: "dine_in" },
+              sb
+            );
+          }
+        })
+        .catch(() => {});
+    }
 
     if ("error" in sessionResult) {
       if (sessionResult.error === "session_closed") {

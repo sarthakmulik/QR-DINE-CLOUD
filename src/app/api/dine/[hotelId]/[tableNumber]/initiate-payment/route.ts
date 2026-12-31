@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { initiateGatewayPayment } from "@/lib/payment-verification";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { normalizePhoneE164 } from "@/lib/phone";
+import { recordCustomerWhatsappOptIn } from "@/lib/session-service";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 
 export async function POST(
   req: NextRequest,
@@ -16,6 +20,30 @@ export async function POST(
     const sessionId = body?.sessionId;
     if (!sessionId || typeof sessionId !== "string") {
       return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
+    }
+
+    const normalizedCustomerPhone = normalizePhoneE164(body?.customerPhone);
+    if (normalizedCustomerPhone) {
+      const sb = createAdminClient();
+      await sb
+        .from("table_sessions")
+        .update({ customer_phone: normalizedCustomerPhone })
+        .eq("id", sessionId)
+        .eq("hotel_id", hotelId)
+        .is("customer_phone", null);
+
+      if (body?.whatsappOptIn === true) {
+        const [flagOn, { data: hotel }] = await Promise.all([
+          isPromotionsFeatureEnabled(sb),
+          sb.from("hotels").select("whatsapp_promotions_enabled").eq("id", hotelId).maybeSingle(),
+        ]);
+        if (flagOn && hotel?.whatsapp_promotions_enabled) {
+          recordCustomerWhatsappOptIn(
+            { hotelId, phoneNumber: normalizedCustomerPhone, source: "dine_in" },
+            sb
+          ).catch(() => {});
+        }
+      }
     }
 
     const host = req.headers.get("host") || "localhost:3000";

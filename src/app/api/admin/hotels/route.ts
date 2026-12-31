@@ -3,6 +3,7 @@ import { requireSuperAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateLoginEmail, generatePassword } from "@/lib/utils";
 import { sendCredentialsEmail } from "@/lib/email";
+import { createOwnerNotification } from "@/lib/owner-notifications";
 import { logAudit } from "@/lib/audit";
 import { mapHotel } from "@/lib/types";
 import type { Hotel, HotelPlan } from "@/lib/types";
@@ -146,6 +147,18 @@ export async function POST(req: NextRequest) {
       entityId: hotel.id,
       details: { name: hotel.name, plan: hotel.plan },
     });
+
+    createOwnerNotification({
+      hotelId: hotel.id,
+      hotelNameSnapshot: hotel.name,
+      ownerName: hotel.owner_name,
+      ownerEmail: hotel.owner_email,
+      eventType: "signup",
+      title: `Welcome to QR Dine Cloud — ${hotel.name}`,
+      body: `Your restaurant account is live on the ${hotel.plan.toUpperCase()} plan. Sign in to configure your menu, tables, and WhatsApp receipts.`,
+      idempotencyKey: `signup:${hotel.id}`,
+      metadata: { plan: hotel.plan },
+    }).catch((err) => console.error("Signup owner notification failed:", err));
 
     return NextResponse.json({
       hotel: mapHotel(hotel),

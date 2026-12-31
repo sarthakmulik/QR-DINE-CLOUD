@@ -1,9 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getOrCreateQuickServiceSession, confirmQuickServiceOrder, recalculateSessionTotals } from "@/lib/session-service";
+import {
+  getOrCreateQuickServiceSession,
+  confirmQuickServiceOrder,
+  recalculateSessionTotals,
+  recordCustomerWhatsappOptIn,
+} from "@/lib/session-service";
 import { revalidateTag } from "next/cache";
 import { mapPublicQuickServiceSession } from "@/lib/types";
 import { attachQuickServiceOrderCookie } from "@/lib/order-cookie";
+import { normalizePhoneE164 } from "@/lib/phone";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 
 // ─── Simple in-process rate limiter for order creation ───────────────────────
 // Keyed by "ip:hotelId" → { count, windowStart }
@@ -66,7 +73,8 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { items, paymentMethod, orderType } = body;
+    const { items, paymentMethod, orderType, customerPhone, whatsappOptIn } = body;
+    const normalizedCustomerPhone = normalizePhoneE164(customerPhone);
 
     // ── Basic shape validation ────────────────────────────────────────────────
     if (!Array.isArray(items) || items.length === 0 || !paymentMethod) {
@@ -125,10 +133,31 @@ export async function POST(
     // ─────────────────────────────────────────────────────────────────────────
 
     // 1. Create a draft session
-    const finalOrderType = orderType === 'takeaway' ? 'takeaway' : 'direct';
+    const finalOrderType = orderType === "takeaway" ? "takeaway" : "direct";
     const { session, hotel, error } = await getOrCreateQuickServiceSession(hotelId, null, finalOrderType);
     if (error) {
       return NextResponse.json({ error }, { status: 400 });
+    }
+
+    if (normalizedCustomerPhone) {
+      await sb
+        .from("table_sessions")
+        .update({ customer_phone: normalizedCustomerPhone })
+        .eq("id", session.id)
+        .eq("hotel_id", hotelId);
+
+      if (whatsappOptIn === true && hotel?.whatsapp_promotions_enabled) {
+        isPromotionsFeatureEnabled(sb)
+          .then((flagOn) => {
+            if (flagOn) {
+              return recordCustomerWhatsappOptIn(
+                { hotelId, phoneNumber: normalizedCustomerPhone, source: "quick_service" },
+                sb
+              );
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     // 2. Build session items using ONLY server-side prices

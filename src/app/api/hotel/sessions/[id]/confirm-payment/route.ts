@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assignOrderNumber } from "@/lib/session-service";
+import { enqueueAndKickWhatsappBill } from "@/lib/whatsapp-outbox";
 
 export async function POST(
   req: NextRequest,
@@ -16,7 +17,7 @@ export async function POST(
     // Verify session
     const { data: session, error: sessionErr } = await sb
       .from("table_sessions")
-      .select("id, status")
+      .select("id, status, customer_phone, total, order_type, payment_method")
       .eq("id", sessionId)
       .eq("hotel_id", hotelId)
       .single();
@@ -30,7 +31,7 @@ export async function POST(
     }
     
     // Assign the order number safely
-    await assignOrderNumber(sessionId);
+    const orderNumber = await assignOrderNumber(sessionId);
 
     // Accept payment -> send to kitchen queue
     const { data: updated, error: updateErr } = await sb
@@ -44,6 +45,18 @@ export async function POST(
       
     if (updateErr || !updated) {
       return NextResponse.json({ error: "Order payment was already processed" }, { status: 409 });
+    }
+
+    if (session.customer_phone) {
+      enqueueAndKickWhatsappBill({
+        sessionId,
+        hotelId,
+        phoneNumber: session.customer_phone,
+        orderNumber,
+        total: Number(session.total || 0),
+        orderType: session.order_type ?? "quick_service",
+        paymentMethod: session.payment_method ?? "Cash",
+      });
     }
     
     return NextResponse.json({ success: true });

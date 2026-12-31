@@ -3,6 +3,7 @@ import { revalidateTag } from "next/cache";
 import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assignOrderNumber, markAsPaid } from "@/lib/session-service";
+import { enqueueAndKickWhatsappBill } from "@/lib/whatsapp-outbox";
 import { isQuickServiceSession } from "@/lib/payment-verification";
 import type { PaymentAttempt, TableSession } from "@/lib/types";
 
@@ -151,8 +152,20 @@ export async function POST(
             .select("id, order_number")
             .maybeSingle();
 
+          let orderNumber = won?.order_number ?? session.order_number;
           if (won && won.order_number == null) {
-            await assignOrderNumber(session.id);
+            orderNumber = await assignOrderNumber(session.id);
+          }
+          if (won && session.customer_phone) {
+            enqueueAndKickWhatsappBill({
+              sessionId: session.id,
+              hotelId,
+              phoneNumber: session.customer_phone,
+              orderNumber,
+              total: Number(session.total || 0),
+              orderType: session.order_type ?? "quick_service",
+              paymentMethod: recordedMethod,
+            });
           }
         } else if (session.order_number == null && (session.status === "open" || session.status === "ready_for_pickup")) {
           await assignOrderNumber(session.id);

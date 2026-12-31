@@ -2,6 +2,7 @@ import crypto from "crypto";
 import Razorpay from "razorpay";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assignOrderNumber, markAsPaid } from "@/lib/session-service";
+import { enqueueAndKickWhatsappBill } from "@/lib/whatsapp-outbox";
 import type {
   Hotel,
   PaymentAttempt,
@@ -76,6 +77,7 @@ export interface PaymentGatewayDeps {
   }) => Promise<PhonePeStatusResponse>;
   markAsPaidFn?: typeof markAsPaid;
   assignOrderNumberFn?: typeof assignOrderNumber;
+  enqueueWhatsappBillFn?: typeof enqueueAndKickWhatsappBill;
 }
 
 export type InitiatePaymentResult =
@@ -189,6 +191,7 @@ function defaultDeps(deps?: PaymentGatewayDeps): Required<PaymentGatewayDeps> {
       }),
     markAsPaidFn: deps?.markAsPaidFn ?? markAsPaid,
     assignOrderNumberFn: deps?.assignOrderNumberFn ?? assignOrderNumber,
+    enqueueWhatsappBillFn: deps?.enqueueWhatsappBillFn ?? enqueueAndKickWhatsappBill,
   };
 }
 
@@ -914,6 +917,26 @@ async function settleCapturedPayment(
       status: "settled",
       settled_at: nowIso,
     });
+
+    if (session.customer_phone) {
+      d.enqueueWhatsappBillFn(
+        {
+          sessionId: session.id,
+          hotelId: params.hotelId,
+          session: {
+            ...session,
+            order_number: orderNumber,
+            payment_method: session.payment_method ?? "UPI",
+          },
+          phoneNumber: session.customer_phone,
+          orderNumber,
+          total: Number(session.total || 0),
+          orderType: session.order_type ?? "quick_service",
+          paymentMethod: session.payment_method ?? "UPI",
+        },
+        { sb }
+      );
+    }
 
     return { ok: true, status: 200, order_number: orderNumber };
   }

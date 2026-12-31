@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapPublicHotel, mapMenuItem } from "@/lib/types";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 import type { Hotel, MenuCategory, MenuItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -12,10 +13,11 @@ export async function GET(
   const { hotelId } = await params;
   const sb = createAdminClient();
 
-  const [hotelRes, categoriesRes, itemsRes] = await Promise.all([
+  const [hotelRes, categoriesRes, itemsRes, promotionsFeatureEnabled] = await Promise.all([
     sb.from("hotels").select("*").eq("id", hotelId).maybeSingle<Hotel>(),
     sb.from("menu_categories").select("*").eq("hotel_id", hotelId).order("sort_order", { ascending: true }),
     sb.from("menu_items").select("*").eq("hotel_id", hotelId).eq("is_available", true).order("name", { ascending: true }),
+    isPromotionsFeatureEnabled(sb),
   ]);
 
   const hotel = hotelRes.data as Hotel | null;
@@ -52,5 +54,8 @@ export async function GET(
 
   // For Quick Service, we don't return an active session here.
   // The client will create a draft session when needed, or manage cart locally.
-  return NextResponse.json({ hotel: mapPublicHotel(hotel), categories: categoriesWithItems });
+  return NextResponse.json({
+    hotel: mapPublicHotel(hotel, { promotionsFeatureEnabled }),
+    categories: categoriesWithItems,
+  });
 }

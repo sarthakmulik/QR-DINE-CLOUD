@@ -319,11 +319,30 @@ test("5. Migration grants service_role access to every RPC the app invokes", () 
     Array.from(rpcNames).sort(),
     [
       "atomic_decrement_inventory",
+      "claim_promotion_weekly_slot",
+      "claim_whatsapp_outbox",
       "consume_rate_limit",
       "generate_daily_order_number",
+      "mark_whatsapp_outbox_dispatch_started",
       "record_login_failure_atomic",
+      "recover_stale_whatsapp_outbox",
     ]
   );
+
+  const allMigrations = fs
+    .readdirSync("C:/QR-DINE-CLOUD/supabase/migrations")
+    .filter((f) => f.endsWith(".sql") && !f.endsWith(".rollback.sql"))
+    .map((f) => fs.readFileSync(path.join("C:/QR-DINE-CLOUD/supabase/migrations", f), "utf8"))
+    .join("\n");
+
+  for (const rpc of [
+    "claim_promotion_weekly_slot",
+    "claim_whatsapp_outbox",
+    "mark_whatsapp_outbox_dispatch_started",
+    "recover_stale_whatsapp_outbox",
+  ]) {
+    assert.ok(allMigrations.includes(`GRANT EXECUTE ON FUNCTION public.${rpc}`), `Missing service_role grant for ${rpc}`);
+  }
 
   const migrationSql = fs.readFileSync(
     "C:/QR-DINE-CLOUD/supabase/migrations/20261228_security_rls_grants_hardening.sql",

@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { mapPublicHotel, mapMenuItem, mapTableSession, sanitizePublicTableSession } from "@/lib/types";
 import type { Hotel, MenuCategory, MenuItem, RestaurantTable, SessionItem, TableSession } from "@/lib/types";
 import { verifyTableSignature } from "@/lib/crypto";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 
 export const dynamic = "force-dynamic";
 
@@ -30,10 +31,11 @@ export async function GET(
   ] as const;
 
   if (!sessionOnly) {
-    const [hotelRes, tableRes, categoriesRes, itemsRes] = await Promise.all([
+    const [hotelRes, tableRes, categoriesRes, itemsRes, promotionsFeatureEnabled] = await Promise.all([
       ...baseQueries,
       sb.from("menu_categories").select("*").eq("hotel_id", hotelId).order("sort_order", { ascending: true }),
       sb.from("menu_items").select("*").eq("hotel_id", hotelId).eq("is_available", true).order("name", { ascending: true }),
+      isPromotionsFeatureEnabled(sb),
     ]);
 
     const hotel = hotelRes.data as Hotel | null;
@@ -96,11 +98,11 @@ export async function GET(
 
     if (activeSession) {
       if (activeSession.status === "checkout_initiated" || activeSession.status === "bill_printed") {
-        return NextResponse.json({ error: "checkout", hotel: mapPublicHotel(hotel), session: activeSession, categories: categoriesWithItems });
+        return NextResponse.json({ error: "checkout", hotel: mapPublicHotel(hotel, { promotionsFeatureEnabled }), session: activeSession, categories: categoriesWithItems });
       }
-      return NextResponse.json({ hotel: mapPublicHotel(hotel), session: activeSession, categories: categoriesWithItems });
+      return NextResponse.json({ hotel: mapPublicHotel(hotel, { promotionsFeatureEnabled }), session: activeSession, categories: categoriesWithItems });
     }
-    return NextResponse.json({ hotel: mapPublicHotel(hotel), session: null, categories: categoriesWithItems });
+    return NextResponse.json({ hotel: mapPublicHotel(hotel, { promotionsFeatureEnabled }), session: null, categories: categoriesWithItems });
   }
 
   // sessionOnly path — just hotel + table

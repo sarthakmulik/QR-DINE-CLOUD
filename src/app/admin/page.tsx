@@ -130,17 +130,32 @@ export default function AdminPage() {
   const [waAssistBusy, setWaAssistBusy] = useState(false);
   const [waAssistFeedback, setWaAssistFeedback] = useState<string | null>(null);
   const [platformSettings, setPlatformSettings] = useState<{ whatsapp_phone_number_id?: string | null; whatsapp_api_key_set?: boolean; whatsapp_rate?: number }>({ whatsapp_phone_number_id: null, whatsapp_api_key_set: false });
+  const [ownerNotifications, setOwnerNotifications] = useState<Array<{
+    id: string;
+    hotel_id: string | null;
+    hotel_name_snapshot: string;
+    event_type: string;
+    title: string;
+    body: string;
+    dashboard_read_at: string | null;
+    email_status: string;
+    whatsapp_status: string;
+    waMeUrl: string | null;
+    created_at: string;
+  }>>([]);
+  const [autoSuspendEnabled, setAutoSuspendEnabled] = useState(false);
   const [showPlatformModal, setShowPlatformModal] = useState(false);
   const [platformForm, setPlatformForm] = useState({ whatsapp_phone_number_id: "", whatsapp_access_token: "", whatsapp_rate: "0", password: "" });
 
   async function loadData() {
-    const [hotelsRes, statsRes, broadcastsRes, whatsappRes, platformRes, orgsRes] = await Promise.all([
+    const [hotelsRes, statsRes, broadcastsRes, whatsappRes, platformRes, orgsRes, ownerNotifsRes] = await Promise.all([
       fetch("/api/admin/hotels"),
       fetch("/api/admin/stats"),
       fetch("/api/admin/broadcasts"),
       fetch("/api/admin/whatsapp-usage"),
       fetch("/api/admin/platform-settings"),
       fetch("/api/admin/organizations"),
+      fetch("/api/admin/owner-notifications"),
     ]);
     setHotels(await hotelsRes.json());
     if (orgsRes && orgsRes.ok) setOrganizations(await orgsRes.json());
@@ -150,6 +165,11 @@ export default function AdminPage() {
     }
     if (whatsappRes.ok) {
       setWhatsappUsage(await whatsappRes.json());
+    }
+    if (ownerNotifsRes.ok) {
+      const nData = await ownerNotifsRes.json();
+      setOwnerNotifications(nData.notifications || []);
+      setAutoSuspendEnabled(Boolean(nData.autoSuspendEnabled));
     }
     if (platformRes.ok) {
       const data = await platformRes.json();
@@ -726,6 +746,97 @@ export default function AdminPage() {
                     </td>
                     <td className="px-4 py-3">
                       <Button size="sm" variant="secondary" onClick={() => handleImpersonate(h.id)}>Investigate</Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="mt-12 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Megaphone className="w-5 h-5 text-emerald-600" />
+            <h2 className="text-xl font-semibold">Owner Alerts &amp; WhatsApp Desk</h2>
+          </div>
+          <Badge variant={autoSuspendEnabled ? "active" : "secondary"}>
+            Auto-Suspend: {autoSuspendEnabled ? "ON" : "OFF (Safe)"}
+          </Badge>
+        </div>
+
+        <div className="bg-white dark:bg-[#16161A] rounded-xl border border-gray-200 dark:border-zinc-800 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 dark:bg-zinc-900/50 border-b border-gray-200 dark:border-zinc-800">
+              <tr>
+                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-zinc-300">Hotel &amp; Event</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-zinc-300">Message</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-zinc-300">Channels</th>
+                <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-zinc-300">WhatsApp Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+              {ownerNotifications.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-gray-500">
+                    No owner lifecycle alerts yet.
+                  </td>
+                </tr>
+              ) : (
+                ownerNotifications.slice(0, 25).map((n) => (
+                  <tr key={n.id} className="hover:bg-gray-50 dark:hover:bg-zinc-900/40">
+                    <td className="px-4 py-3 align-top">
+                      <div className="font-semibold text-gray-900 dark:text-zinc-100">
+                        {n.hotel_name_snapshot}
+                      </div>
+                      <div className="text-xs text-gray-500 uppercase tracking-wider mt-0.5">
+                        {n.event_type.replace(/_/g, " ")}
+                      </div>
+                      <div className="text-[11px] text-gray-400 mt-0.5">
+                        <ClientDate date={n.created_at} />
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 align-top max-w-sm">
+                      <div className="font-medium text-gray-900 dark:text-zinc-100">{n.title}</div>
+                      <p className="text-xs text-gray-600 dark:text-zinc-400 mt-0.5">{n.body}</p>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <div className="flex flex-col gap-1 text-xs">
+                        <span>Dashboard: {n.dashboard_read_at ? "Read" : "Unread"}</span>
+                        <span>Email: {n.email_status}</span>
+                        <span>WhatsApp: {n.whatsapp_status}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <div className="flex flex-wrap gap-2">
+                        {n.waMeUrl ? (
+                          <a
+                            href={n.waMeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            Send on WhatsApp
+                          </a>
+                        ) : (
+                          <span className="text-xs text-gray-400">Invalid phone</span>
+                        )}
+                        {n.whatsapp_status !== "manual_sent" && n.whatsapp_status !== "sent" && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              const res = await fetch(`/api/admin/owner-notifications/${n.id}`, {
+                                method: "PATCH",
+                              });
+                              if (res.ok) loadData();
+                            }}
+                          >
+                            Mark Sent
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))

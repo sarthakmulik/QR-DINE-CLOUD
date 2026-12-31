@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import QuickServiceClient from "./QuickServiceClient";
 import { mapPublicHotel } from "@/lib/types";
+import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 import type { Hotel } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -19,14 +20,19 @@ export default async function QuickServicePageServer({
 
   // Fetch hotel profile for Welcome Animation and Payment Settings
   const sb = createAdminClient();
-  const res = await sb
-    .from("hotels")
-    .select("id, name, logo, plan, welcome_animation_enabled, welcome_animation_preset, status, service_type, customizations, payment_settings, upi_id")
-    .eq("id", hotelId)
-    .maybeSingle();
+  const [res, promotionsFeatureEnabled] = await Promise.all([
+    sb
+      .from("hotels")
+      .select(
+        "id, name, logo, plan, welcome_animation_enabled, welcome_animation_preset, status, service_type, customizations, payment_settings, upi_id, whatsapp_promotions_enabled, whatsapp_connection_status"
+      )
+      .eq("id", hotelId)
+      .maybeSingle(),
+    isPromotionsFeatureEnabled(sb),
+  ]);
 
   const rawHotel = res.data as Hotel | null;
-  const hotel = rawHotel ? mapPublicHotel(rawHotel) : null;
+  const hotel = rawHotel ? mapPublicHotel(rawHotel, { promotionsFeatureEnabled }) : null;
 
   return (
     <QuickServiceClient

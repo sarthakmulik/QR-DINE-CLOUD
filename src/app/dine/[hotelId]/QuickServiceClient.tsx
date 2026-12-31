@@ -109,6 +109,8 @@ export default function QuickServiceClient({
   const [isVerifying, setIsVerifying] = useState(false);
   const [showPayment, setShowPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "UPI" | "Card" | null>(null);
+  const [qsCustomerPhone, setQsCustomerPhone] = useState("");
+  const [qsWhatsappOptIn, setQsWhatsappOptIn] = useState(false);
   // FIX: Per-order paid state — previously a single boolean which broke with multiple orders.
   // Now a Set<orderId> so "I have paid" only affects the correct order card.
   const [markedPaidOrders, setMarkedPaidOrders] = useState<Set<string>>(new Set());
@@ -511,7 +513,9 @@ export default function QuickServiceClient({
         body: JSON.stringify({
           items: cart.map(i => ({ menuItemId: i.id, name: i.name, price: i.price, quantity: i.quantity })),
           paymentMethod,
-          orderType: mode === 'takeaway' ? 'takeaway' : 'direct'
+          orderType: mode === 'takeaway' ? 'takeaway' : 'direct',
+          customerPhone: qsCustomerPhone.trim() || undefined,
+          whatsappOptIn: qsWhatsappOptIn || undefined,
         }),
       });
       const data = await res.json();
@@ -1336,7 +1340,34 @@ export default function QuickServiceClient({
               })}
             </div>
 
-            <div className="pt-4 mt-2">
+            <div className="pt-4 mt-2 space-y-3">
+              {(hotel as any)?.whatsappPromotionsActive && (
+                <div className="rounded-xl border border-gray-200 p-3 space-y-2 bg-white/70">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-700">
+                    WhatsApp Number (Optional)
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={13}
+                    value={qsCustomerPhone}
+                    onChange={(e) => setQsCustomerPhone(e.target.value.replace(/[^\d+]/g, ""))}
+                    placeholder="e.g. 9876543210"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-base text-gray-900 bg-white"
+                  />
+                  <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={qsWhatsappOptIn}
+                      onChange={(e) => setQsWhatsappOptIn(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
+                    />
+                    <span>
+                      Yes, send me offers &amp; updates on WhatsApp from{" "}
+                      <strong>{hotel?.name || "this restaurant"}</strong>. (Unsubscribe anytime)
+                    </span>
+                  </label>
+                </div>
+              )}
               <Button onClick={handleConfirmOrder} className={`w-full min-h-[56px] h-14 text-base sm:text-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${t.btnPrimary}`} disabled={isProcessing || !paymentMethod}>
                 <span className="flex items-center justify-center">
                   {isProcessing ? <><Loader2 className="w-5 h-5 mr-2 animate-spin" /> Processing...</> : `Confirm & Pay ${formatINR(cartTotal)}`}

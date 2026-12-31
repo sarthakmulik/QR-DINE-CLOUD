@@ -2,6 +2,9 @@ import { Hotel, SessionItem, TableSession } from "./types";
 import { formatINR, getAppUrl } from "./utils";
 import { createAdminClient } from "./supabase/admin";
 import { decodeMetaWhatsappConfig, decryptWhatsappSecret } from "./whatsapp-crypto";
+import { normalizePhone, normalizePhoneE164 } from "./phone";
+
+export { normalizePhone, normalizePhoneE164 };
 
 export type WhatsappProviderType = "platform" | "custom";
 export type WhatsappGateway = "meta" | "twilio";
@@ -74,73 +77,6 @@ export function getWhatsappTemplateNames() {
     reminder: (process.env.WHATSAPP_REMINDER_TEMPLATE_NAME || "billing_reminder").trim(),
     suspended: (process.env.WHATSAPP_SUSPENDED_TEMPLATE_NAME || "account_suspended").trim(),
     broadcast: (process.env.WHATSAPP_BROADCAST_TEMPLATE_NAME || "admin_broadcast").trim(),
-  };
-}
-
-export function normalizePhone(rawPhone: string): {
-  valid: boolean;
-  countryCode: string;
-  localNumber: string;
-  e164: string;
-  metaDigits: string;
-} {
-  const cleaned = String(rawPhone || "").replace(/[^\d+]/g, "");
-  const digitsOnly = cleaned.replace(/\D/g, "");
-
-  if (digitsOnly.length < 10 || digitsOnly.length > 15) {
-    return { valid: false, countryCode: "+91", localNumber: "", e164: "", metaDigits: "" };
-  }
-
-  if (cleaned.startsWith("+")) {
-    if (cleaned.startsWith("+91") && digitsOnly.length === 12) {
-      const local = digitsOnly.slice(2);
-      return {
-        valid: true,
-        countryCode: "+91",
-        localNumber: local,
-        e164: `+91${local}`,
-        metaDigits: digitsOnly,
-      };
-    }
-    const ccLen = digitsOnly.length > 10 ? digitsOnly.length - 10 : 2;
-    const cc = `+${digitsOnly.slice(0, ccLen)}`;
-    const local = digitsOnly.slice(ccLen);
-    return {
-      valid: true,
-      countryCode: cc,
-      localNumber: local,
-      e164: `+${digitsOnly}`,
-      metaDigits: digitsOnly,
-    };
-  }
-
-  if (digitsOnly.length === 12 && digitsOnly.startsWith("91")) {
-    const local = digitsOnly.slice(2);
-    return {
-      valid: true,
-      countryCode: "+91",
-      localNumber: local,
-      e164: `+91${local}`,
-      metaDigits: digitsOnly,
-    };
-  }
-
-  if (digitsOnly.length === 10) {
-    return {
-      valid: true,
-      countryCode: "+91",
-      localNumber: digitsOnly,
-      e164: `+91${digitsOnly}`,
-      metaDigits: `91${digitsOnly}`,
-    };
-  }
-
-  return {
-    valid: true,
-    countryCode: "+91",
-    localNumber: digitsOnly,
-    e164: `+${digitsOnly}`,
-    metaDigits: digitsOnly,
   };
 }
 

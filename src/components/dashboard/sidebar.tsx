@@ -25,6 +25,8 @@ import {
   Building,
   Package,
   Receipt,
+  Bell,
+  Megaphone,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useTheme } from "next-themes";
@@ -35,10 +37,12 @@ export function DashboardSidebar({
   hotelName,
   hotelId,
   franchiseHotels = [],
+  promotionsFeatureEnabled = false,
 }: {
   hotelName: string;
   hotelId?: string;
   franchiseHotels?: { id: string; name: string; address?: string | null }[];
+  promotionsFeatureEnabled?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -66,6 +70,8 @@ export function DashboardSidebar({
     { href: "/dashboard/staff", label: "Staff Panel", icon: Users },
     { href: "/dashboard/coupons", label: "Coupons", icon: Ticket },
     { href: "/dashboard/feedback", label: "Customer Reviews", icon: MessageSquare },
+    { href: "/dashboard/notifications", label: "Notifications", icon: Bell },
+    ...(promotionsFeatureEnabled ? [{ href: "/dashboard/promotions", label: "Promotions", icon: Megaphone }] : []),
     ...(hotelId ? [{ href: `/kitchen/${hotelId}`, label: "Kitchen Screen", icon: ChefHat, target: "_blank" }] : []),
     { href: "/dashboard/settings", label: "Settings", icon: Settings },
   ];

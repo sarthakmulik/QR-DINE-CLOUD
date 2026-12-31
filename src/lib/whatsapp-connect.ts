@@ -214,7 +214,7 @@ function buildRequiredTemplateDefinitions(baseHttpsUrl: string) {
   ];
 }
 
-async function fetchWabaTemplatesMap(
+export async function fetchWabaTemplatesMap(
   version: string,
   wabaId: string,
   accessToken: string,

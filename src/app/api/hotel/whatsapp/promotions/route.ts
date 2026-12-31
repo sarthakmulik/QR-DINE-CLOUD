@@ -1,0 +1,135 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getAuthErrorStatus, isAuthError, requireHotelOwner } from "@/lib/auth";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  createWhatsappPromotionCampaign,
+  getPromotionAudienceSnapshot,
+  isPromotionsFeatureEnabled,
+  isWithinIstPromoWindow,
+  type PromotionAudience,
+} from "@/lib/whatsapp-promotions";
+import { WhatsappConnectError } from "@/lib/whatsapp-connect";
+
+export async function GET(req: NextRequest) {
+  try {
+    const { hotelId } = await requireHotelOwner();
+    const sb = createAdminClient();
+
+    const featureEnabled = await isPromotionsFeatureEnabled(sb);
+    if (!featureEnabled) {
+      return NextResponse.json({
+        featureEnabled: false,
+        hotelPromotionsEnabled: false,
+        campaigns: [],
+      });
+    }
+
+    const audience = (new URL(req.url).searchParams.get("audience") ||
+      "all_opted_in") as PromotionAudience;
+    const validAudience: PromotionAudience = [
+      "all_opted_in",
+      "repeat_2_plus",
+      "inactive_30_days",
+    ].includes(audience)
+      ? audience
+      : "all_opted_in";
+
+    const [{ data: hotel }, { data: campaigns }, audienceSnapshot] = await Promise.all([
+      sb
+        .from("hotels")
+        .select(
+          "id, name, whatsapp_promotions_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_templates_status"
+        )
+        .eq("id", hotelId)
+        .single(),
+      sb
+        .from("whatsapp_promotions")
+        .select("*")
+        .eq("hotel_id", hotelId)
+        .order("created_at", { ascending: false })
+        .limit(25),
+      getPromotionAudienceSnapshot(sb, hotelId, validAudience),
+    ]);
+
+    return NextResponse.json({
+      featureEnabled: true,
+      hotelName: hotel?.name || "Restaurant",
+      hotelPromotionsEnabled: Boolean(hotel?.whatsapp_promotions_enabled),
+      providerType: hotel?.whatsapp_provider_type || "platform",
+      connectionStatus: hotel?.whatsapp_connection_status || "disconnected",
+      promoTemplateStatus: hotel?.whatsapp_templates_status?.promo || null,
+      withinIstWindow: isWithinIstPromoWindow(),
+      audience: {
+        type: validAudience,
+        totalOptedIn: audienceSnapshot.totalOptedIn,
+        audienceMatched: audienceSnapshot.audienceMatched,
+        weeklyCappedCount: audienceSnapshot.weeklyCappedCount,
+        eligibleCount: audienceSnapshot.eligibleCount,
+      },
+      campaigns: campaigns || [],
+    });
+  } catch (err: any) {
+    if (isAuthError(err)) {
+      return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
+    }
+    return NextResponse.json({ error: err?.message || "Failed to load promotions" }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const { hotelId, user } = await requireHotelOwner();
+    const sb = createAdminClient();
+    const featureEnabled = await isPromotionsFeatureEnabled(sb);
+
+    if (!featureEnabled) {
+      return NextResponse.json(
+        { error: "WhatsApp Promotions is disabled by platform feature flag." },
+        { status: 403 }
+      );
+    }
+
+    const body = await req.json();
+
+    if (body?.action === "toggle") {
+      const enabled = Boolean(body?.enabled);
+      const { error } = await sb
+        .from("hotels")
+        .update({ whatsapp_promotions_enabled: enabled })
+        .eq("id", hotelId);
+
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true, hotelPromotionsEnabled: enabled });
+    }
+
+    const audience: PromotionAudience = [
+      "all_opted_in",
+      "repeat_2_plus",
+      "inactive_30_days",
+    ].includes(body?.audience)
+      ? body.audience
+      : "all_opted_in";
+
+    const result = await createWhatsappPromotionCampaign(sb, {
+      hotelId,
+      title: String(body?.title || ""),
+      couponCode: String(body?.couponCode || ""),
+      validUntil: String(body?.validUntil || ""),
+      audience,
+      scheduledFor: body?.scheduledFor ? String(body.scheduledFor) : null,
+      createdBy: user.id,
+    });
+
+    return NextResponse.json({ ok: true, ...result });
+  } catch (err: any) {
+    if (err instanceof WhatsappConnectError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (isAuthError(err)) {
+      return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
+    }
+    return NextResponse.json({ error: err?.message || "Failed to send promotion" }, { status: 500 });
+  }
+}

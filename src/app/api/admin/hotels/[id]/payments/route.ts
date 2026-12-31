@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireSuperAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { createOwnerNotification } from "@/lib/owner-notifications";
+import { formatINR } from "@/lib/utils";
 
 export async function GET(
   req: Request,
@@ -53,7 +55,7 @@ export async function POST(
     // 2. Automatically extend next_due_date by 30 days
     const { data: hotel, error: hotelError } = await sb
       .from("hotels")
-      .select("next_due_date")
+      .select("id, name, owner_name, owner_email, next_due_date")
       .eq("id", params.id)
       .single();
 
@@ -76,6 +78,23 @@ export async function POST(
       .eq("id", params.id);
 
     if (updateError) throw updateError;
+
+    createOwnerNotification(
+      {
+        hotelId: hotel.id,
+        hotelNameSnapshot: hotel.name,
+        ownerName: hotel.owner_name,
+        ownerEmail: hotel.owner_email,
+        eventType: "payment_received",
+        title: `Payment Received — ${formatINR(Number(amount || 0))}`,
+        body: `We recorded your subscription payment of ${formatINR(Number(amount || 0))} via ${String(
+          method || "online"
+        ).toUpperCase()}. Next due date extended to ${currentDueDate.toLocaleDateString("en-IN")}.`,
+        idempotencyKey: `payment_received:${payment.id}`,
+        metadata: { paymentId: payment.id, amount: Number(amount || 0), nextDueDate: currentDueDate.toISOString() },
+      },
+      { sb }
+    ).catch((err) => console.error("Payment owner notification failed:", err));
 
     return NextResponse.json(payment);
   } catch (err: any) {

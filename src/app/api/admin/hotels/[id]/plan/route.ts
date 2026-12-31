@@ -3,6 +3,7 @@ import { requireSuperAdmin } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapHotel } from "@/lib/types";
 import type { Hotel } from "@/lib/types";
+import { createOwnerNotification } from "@/lib/owner-notifications";
 
 export async function PATCH(
   req: NextRequest,
@@ -26,6 +27,18 @@ export async function PATCH(
       .single<Hotel>();
 
     if (error) throw error;
+
+    createOwnerNotification({
+      hotelId: hotel.id,
+      hotelNameSnapshot: hotel.name,
+      ownerName: hotel.owner_name,
+      ownerEmail: hotel.owner_email,
+      eventType: "plan_change",
+      title: `Plan Updated to ${hotel.plan.toUpperCase()}`,
+      body: `Your QR Dine Cloud subscription plan has been updated to ${hotel.plan.toUpperCase()}. Refresh your dashboard if changes do not appear immediately.`,
+      idempotencyKey: `plan_change:${hotel.id}:${hotel.plan}:${new Date().toISOString().slice(0, 16)}`,
+      metadata: { plan: hotel.plan },
+    }).catch((err) => console.error("Plan change owner notification failed:", err));
 
     return NextResponse.json(mapHotel(hotel));
   } catch (err: any) {

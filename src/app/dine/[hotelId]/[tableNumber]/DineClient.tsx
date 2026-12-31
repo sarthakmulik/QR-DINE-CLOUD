@@ -62,6 +62,7 @@ type PageState =
       hotelPlan: string;
       taxRate: number;
       isPhoneMandatory: boolean;
+      whatsappPromotionsActive?: boolean;
       sessionId: string | null;
       orderNumber?: number | null;
       categories: Category[];
@@ -904,11 +905,13 @@ export default function DineClient({
   const [isVerifyingPayment, setIsVerifyingPayment] = useState(false);
   const [confirmCountdown, setConfirmCountdown] = useState(3);
   const [cartBounce, setCartBounce] = useState(false);
+  const [promotionsActive, setPromotionsActive] = useState(false);
   const prevCartCountRef = useRef(0);
 
   const [showIdentityModal, setShowIdentityModal] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
 
   useEffect(() => {
     const el = stickyHeaderRef.current;
@@ -1128,6 +1131,7 @@ export default function DineClient({
 
     if (data.hotel) {
       setCustomizations(data.hotel.customizations || null);
+      setPromotionsActive(Boolean(data.hotel.whatsappPromotionsActive));
       sessionStorage.setItem(`hotel_name_${hotelId}`, data.hotel.name);
       sessionStorage.setItem(`hotel_logo_${hotelId}`, data.hotel.logo || "");
       sessionStorage.setItem(`hotel_plan_${hotelId}`, data.hotel.plan);
@@ -1183,6 +1187,7 @@ export default function DineClient({
         hotelPlan: data.hotel.plan,
         taxRate: data.hotel.taxRate !== undefined && data.hotel.taxRate !== null ? data.hotel.taxRate : 5,
         isPhoneMandatory: data.hotel.isRepeatingCustomerDiscountEnabled ?? true,
+        whatsappPromotionsActive: Boolean(data.hotel.whatsappPromotionsActive),
         sessionId: newSessionId,
         categories,
         runningItems: newRunningItems,
@@ -1746,6 +1751,7 @@ export default function DineClient({
           sessionId: state.type === "menu" ? state.sessionId : undefined,
           customerName: customerName || undefined,
           customerPhone: customerPhone || undefined,
+          whatsappOptIn: whatsappOptIn || undefined,
         }),
       });
 
@@ -2016,7 +2022,11 @@ export default function DineClient({
       const initRes = await fetch(`/api/dine/${hotelId}/${tableNumber}/initiate-payment`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: state.sessionId, customerPhone: customerPhone && customerPhone.length === 10 ? customerPhone : undefined })
+        body: JSON.stringify({
+          sessionId: state.sessionId,
+          customerPhone: customerPhone && customerPhone.length === 10 ? customerPhone : undefined,
+          whatsappOptIn: whatsappOptIn || undefined,
+        })
       });
       const initData = await initRes.json();
       
@@ -2304,6 +2314,19 @@ export default function DineClient({
                   }`}
                 />
               </div>
+              {promotionsActive && (
+                <label className={`mt-3 flex items-start gap-2.5 text-xs leading-snug cursor-pointer ${isDark ? "text-slate-300" : "text-gray-600"}`}>
+                  <input
+                    type="checkbox"
+                    checked={whatsappOptIn}
+                    onChange={(e) => setWhatsappOptIn(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
+                  />
+                  <span>
+                    Yes, send me offers &amp; updates on WhatsApp from <strong>{state.hotelName}</strong>. (Unsubscribe anytime)
+                  </span>
+                </label>
+              )}
             </div>
 
             <button
@@ -3502,6 +3525,19 @@ export default function DineClient({
                       }`}
                     />
                   </div>
+                  {promotionsActive && (
+                    <label className={`mt-2.5 flex items-start gap-2.5 text-xs leading-snug cursor-pointer ${isDark ? "text-slate-300" : "text-gray-600"}`}>
+                      <input
+                        type="checkbox"
+                        checked={whatsappOptIn}
+                        onChange={(e) => setWhatsappOptIn(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
+                      />
+                      <span>
+                        Yes, send me offers &amp; updates on WhatsApp from <strong>{state.hotelName}</strong>. (Unsubscribe anytime)
+                      </span>
+                    </label>
+                  )}
                 </div>
               </div>
 

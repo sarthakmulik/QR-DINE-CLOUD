@@ -61,6 +61,7 @@ export interface Hotel {
   whatsapp_quality_rating?: string | null;
   whatsapp_templates_status?: Record<string, WhatsappTemplateStatusInfo> | null;
   whatsapp_paused?: boolean | null;
+  whatsapp_promotions_enabled?: boolean | null;
   whatsapp_last_registered_at?: string | null;
   whatsapp_connected_at?: string | null;
   secure_qr?: boolean | null;
@@ -310,6 +311,7 @@ export function mapHotel(h: Hotel) {
     whatsappQualityRating: h.whatsapp_quality_rating ?? null,
     whatsappTemplatesStatus: h.whatsapp_templates_status ?? {},
     whatsappPaused: !!h.whatsapp_paused,
+    whatsappPromotionsEnabled: !!h.whatsapp_promotions_enabled,
     whatsappConnectedAt: h.whatsapp_connected_at ?? null,
     welcomeAnimationEnabled: h.welcome_animation_enabled ?? true,
     welcomeAnimationPreset: h.welcome_animation_preset || "elegant",
@@ -332,7 +334,10 @@ export function mapHotel(h: Hotel) {
 }
 
 /** Strict allow-list mapper for unauthenticated customer-facing pages and APIs */
-export function mapPublicHotel(h: Hotel) {
+export function mapPublicHotel(
+  h: Hotel,
+  opts?: { promotionsFeatureEnabled?: boolean }
+) {
   const plan = (h.plan || "basic").toLowerCase();
   const rawCust = h.customizations ?? null;
   let layout = rawCust?.layout || "default";
@@ -373,6 +378,11 @@ export function mapPublicHotel(h: Hotel) {
     welcomeAnimationEnabled: h.welcome_animation_enabled ?? true,
     welcomeAnimationPreset: h.welcome_animation_preset || "elegant",
     isRepeatingCustomerDiscountEnabled: h.is_repeating_customer_discount_enabled ?? true,
+    whatsappPromotionsActive: Boolean(
+      opts?.promotionsFeatureEnabled &&
+        h.whatsapp_promotions_enabled &&
+        h.whatsapp_connection_status === "connected"
+    ),
     upiId: h.upi_id ?? null,
     customizations,
     paymentSettings: h.payment_settings
