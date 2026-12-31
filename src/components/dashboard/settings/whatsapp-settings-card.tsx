@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -106,17 +106,24 @@ export function WhatsappSettingsCard({
   const [sendingTest, setSendingTest] = useState(false);
   const [testFeedback, setTestFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  const loadWhatsapp = useCallback(async () => {
+  const onBillEnabledChangeRef = useRef(onBillEnabledChange);
+  useEffect(() => {
+    onBillEnabledChangeRef.current = onBillEnabledChange;
+  }, [onBillEnabledChange]);
+
+  const loadWhatsapp = useCallback(async (hydrateInputs = true) => {
     try {
       const res = await fetch("/api/hotel/whatsapp");
       if (!res.ok) return;
       const data = await res.json();
       if (data?.whatsapp) {
         setState(data.whatsapp);
-        setPhoneNumberId(data.whatsapp.phoneNumberId || "");
-        setWabaId(data.whatsapp.wabaId || "");
+        if (hydrateInputs) {
+          setPhoneNumberId((prev) => prev || data.whatsapp.phoneNumberId || "");
+          setWabaId((prev) => prev || data.whatsapp.wabaId || "");
+        }
         setShowPinInput(data.whatsapp.connectionStatus === "needs_pin");
-        onBillEnabledChange?.(Boolean(data.whatsapp.billEnabled));
+        onBillEnabledChangeRef.current?.(Boolean(data.whatsapp.billEnabled));
       }
       if (Array.isArray(data?.recentLogs)) {
         setRecentLogs(data.recentLogs);
@@ -126,10 +133,10 @@ export function WhatsappSettingsCard({
     } finally {
       setLoading(false);
     }
-  }, [onBillEnabledChange]);
+  }, []);
 
   useEffect(() => {
-    loadWhatsapp();
+    loadWhatsapp(true);
   }, [loadWhatsapp]);
 
   async function handlePatch(payload: Record<string, any>) {
@@ -149,7 +156,7 @@ export function WhatsappSettingsCard({
       if (data?.whatsapp) {
         setState(data.whatsapp);
         if (payload.billEnabled !== undefined) {
-          onBillEnabledChange?.(Boolean(data.whatsapp.billEnabled));
+          onBillEnabledChangeRef.current?.(Boolean(data.whatsapp.billEnabled));
         }
       }
     } catch {
@@ -196,7 +203,7 @@ export function WhatsappSettingsCard({
         type: "success",
         text: "Connected! Your number is ready and bill/offer templates were set up in Meta.",
       });
-      loadWhatsapp();
+      loadWhatsapp(false);
     } catch {
       setStatusMessage({ type: "error", text: "Network error while connecting to Meta." });
     } finally {
@@ -247,7 +254,7 @@ export function WhatsappSettingsCard({
         type: "success",
         text: data?.result?.note || "Accepted by Meta.",
       });
-      loadWhatsapp();
+      loadWhatsapp(false);
     } catch {
       setTestFeedback({ type: "error", text: "Network error sending test message." });
     } finally {

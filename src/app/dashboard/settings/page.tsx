@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Copy, Plus, Trash2, HelpCircle } from "lucide-react";
 import { compressImage } from "@/lib/image";
@@ -406,6 +406,12 @@ export default function SettingsPage() {
     }
   }
 
+  const handleWhatsappBillEnabledChange = useCallback((enabled: boolean) => {
+    setForm((prev: any) =>
+      prev.whatsappBillEnabled === enabled ? prev : { ...prev, whatsappBillEnabled: enabled }
+    );
+  }, []);
+
   const isElite = currentPlan.toLowerCase() === "elite";
   const isPro = currentPlan.toLowerCase() === "pro";
   const isBasic = !isElite && !isPro;
@@ -620,9 +626,7 @@ export default function SettingsPage() {
             </div>
 
             <WhatsappSettingsCard
-              onBillEnabledChange={(enabled) =>
-                setForm((prev: any) => ({ ...prev, whatsappBillEnabled: enabled }))
-              }
+              onBillEnabledChange={handleWhatsappBillEnabledChange}
             />
             
             <div>
