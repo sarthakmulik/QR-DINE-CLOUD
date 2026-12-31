@@ -705,6 +705,29 @@ export async function sendWhatsappBill(
   const baseUrl = (deps?.appUrl ?? getAppUrl()).replace(/\/+$/, "");
   const billUrl = `${baseUrl}/bill/${session.id}`;
 
+  const useModeABillTemplate =
+    hotel?.whatsapp_provider_type === "custom" &&
+    hotel?.whatsapp_templates_status?.bill?.status === "APPROVED";
+
+  if (useModeABillTemplate) {
+    return sendWhatsappTemplateMessage(
+      {
+        phoneNumber,
+        templateName: "qrdine_bill_receipt_v1",
+        languageCode: hotel?.whatsapp_templates_status?.bill?.language || "en",
+        bodyValues: [hotelName, orderRef, totalText],
+        buttonUrlSuffix: session.id,
+        hotel: hotel ?? null,
+        hotelId: hotel?.id ?? session.hotel_id ?? null,
+        hotelNameSnapshot: hotel?.name ?? null,
+        sessionId: session.id,
+        isBill: true,
+        messageCategory: "bill",
+      },
+      deps
+    );
+  }
+
   return sendWhatsappTemplateMessage(
     {
       phoneNumber,

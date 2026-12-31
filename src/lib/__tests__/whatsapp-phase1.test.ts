@@ -265,14 +265,25 @@ test("Phase 1 Connect validates WABA ownership, skips register when CONNECTED, a
 
     assert.equal(registerCalled, false); // Skipped because status === CONNECTED
     assert.equal(connectResult.ok, true);
+    assert.equal(connectResult.hasTemplateErrors, false);
     assert.equal(createdTemplates.length, 2);
     assert.equal(createdTemplates[0].name, QRDINE_BILL_TEMPLATE_NAME);
     assert.equal(createdTemplates[0].category, "UTILITY");
+    assert.equal(
+      createdTemplates[0].components[0].text,
+      "Thank you for dining at {{1}}! Your bill for order {{2}} comes to {{3}}. Tap the button below to view your full bill. We hope to see you again soon."
+    );
+    assert.equal(createdTemplates[0].components[0].example.body_text[0].length, 3);
     assert.equal(
       createdTemplates[0].components[1].buttons[0].url,
       "https://qr-dine-cloud.vercel.app/bill/{{1}}"
     );
     assert.equal(createdTemplates[1].name, QRDINE_PROMO_TEMPLATE_NAME);
+    assert.equal(
+      createdTemplates[1].components[0].text,
+      "Hi {{1}}, here is a special offer for you from {{2}}: {{3}}. Please mention or enter the code {{4}} when you place your order to use this offer. The offer is valid until {{5}}, so do visit us before it ends. We look forward to serving you again."
+    );
+    assert.equal(createdTemplates[1].components[0].example.body_text[0].length, 5);
     assert.equal(
       createdTemplates[1].components[1].buttons[0].url,
       "https://qr-dine-cloud.vercel.app/unsubscribe/{{1}}"
@@ -524,4 +535,226 @@ test("Hotel API routes derive hotelId strictly from requireHotelOwner and admin 
     "utf8"
   );
   assert.equal(adminRoute.includes("requireSuperAdmin()"), true);
+});
+
+test("Refresh Status preserves creation error when template is missing on Meta, sets hasTemplateErrors when any template fails, and sends matching APPROVED bill test params", async () => {
+  await withEnv({ WHATSAPP_KEY_ENCRYPTION_SECRET: TEST_SECRET }, async () => {
+    const hotel = makeHotel("hotel-tpl-err", "Template Cafe");
+    const sb = createPhase1MockSb({ hotels: [hotel] });
+    const billTemplatesInMeta: any[] = [];
+
+    const mockFetchPartialFail = async (url: any, init: any) => {
+      const u = String(url);
+      if (u.includes("/444000444?")) {
+        return new Response(
+          JSON.stringify({
+            id: "444000444",
+            verified_name: "Template Cafe",
+            display_phone_number: "+91 98765 00004",
+            status: "CONNECTED",
+          }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/777000777/phone_numbers")) {
+        return new Response(JSON.stringify({ data: [{ id: "444000444" }] }), { status: 200 });
+      }
+      if (u.includes("/777000777/message_templates") && init?.method === "GET") {
+        return new Response(JSON.stringify({ data: billTemplatesInMeta }), { status: 200 });
+      }
+      if (u.includes("/777000777/message_templates") && init?.method === "POST") {
+        const body = JSON.parse(init.body);
+        if (body.name === QRDINE_BILL_TEMPLATE_NAME) {
+          billTemplatesInMeta.push({
+            id: "meta-bill-1",
+            name: body.name,
+            status: "APPROVED",
+            category: "UTILITY",
+            language: "en",
+          });
+          return new Response(JSON.stringify({ id: "meta-bill-1" }), { status: 200 });
+        }
+        // Fail promo template creation cleanly
+        return new Response(
+          JSON.stringify({ error: { code: 100, message: "Promo template rejected by Meta rule" } }),
+          { status: 400 }
+        );
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    };
+
+    const connectRes = await connectHotelWhatsappModeA(
+      sb,
+      {
+        hotelId: "hotel-tpl-err",
+        accessToken: "EAAG_TPL_ERR_TOKEN",
+        phoneNumberId: "444000444",
+        wabaId: "777000777",
+      },
+      { fetchImpl: mockFetchPartialFail as any, appUrl: "https://qr-dine-cloud.vercel.app" }
+    );
+
+    assert.equal(connectRes.ok, true);
+    assert.equal(connectRes.hasTemplateErrors, true);
+    assert.equal(connectRes.whatsapp.templatesStatus.bill.status, "APPROVED");
+    assert.equal(connectRes.whatsapp.templatesStatus.promo.status, "ERROR");
+    assert.match(connectRes.whatsapp.templatesStatus.promo.error || "", /Promo template rejected by Meta rule/);
+
+    // Refresh Status when promo STILL does not exist on Meta must KEEP promo's last creation error
+    const refreshed = await refreshHotelWhatsappStatus(sb, "hotel-tpl-err", {
+      fetchImpl: mockFetchPartialFail as any,
+    });
+    assert.equal(refreshed.templatesStatus.bill.status, "APPROVED");
+    assert.equal(refreshed.templatesStatus.promo.status, "ERROR");
+    assert.match(refreshed.templatesStatus.promo.error || "", /Promo template rejected by Meta rule/);
+
+    // Verify sendHotelWhatsappTestMessage sends exact 3 body params + 1 button URL param when bill is APPROVED
+    let sentPayload: any = null;
+    const testRes = await sendHotelWhatsappTestMessage(
+      sb,
+      { hotelId: "hotel-tpl-err", toPhone: "9876543210" },
+      {
+        appUrl: "https://qr-dine-cloud.vercel.app",
+        fetchImpl: (async (_u: any, init: any) => {
+          sentPayload = JSON.parse(init.body);
+          return new Response(JSON.stringify({ messages: [{ id: "wamid.approved.1" }] }), { status: 200 });
+        }) as any,
+      }
+    );
+
+    assert.equal(testRes.ok, true);
+    assert.equal(testRes.usedTemplate, QRDINE_BILL_TEMPLATE_NAME);
+    assert.equal(sentPayload.template.components[0].type, "body");
+    assert.equal(sentPayload.template.components[0].parameters.length, 3);
+    assert.deepEqual(
+      sentPayload.template.components[0].parameters.map((p: any) => p.text),
+      ["Template Cafe", "#TEST-101", "Rs. 420.00"]
+    );
+    assert.equal(sentPayload.template.components[1].type, "button");
+    assert.equal(sentPayload.template.components[1].sub_type, "url");
+    assert.equal(sentPayload.template.components[1].parameters.length, 1);
+
+    // Ensure Settings card does not show success template message when anyTemplateFailed is true
+    const settingsCardCode = fs.readFileSync(
+      path.join(process.cwd(), "src/components/dashboard/settings/whatsapp-settings-card.tsx"),
+      "utf8"
+    );
+    assert.equal(settingsCardCode.includes("anyTemplateFailed"), true);
+  });
+});
+
+test("sendHotelWhatsappTestMessage auto-refreshes stale PENDING status, warns clearly on hello_world, surfaces expired token, and sendWhatsappBill uses Mode A Bill Receipt when APPROVED", async () => {
+  await withEnv({ WHATSAPP_KEY_ENCRYPTION_SECRET: TEST_SECRET }, async () => {
+    const token = encryptWhatsappSecret("EAAG_LIVE_SYNC_TOKEN");
+
+    // 1. Cached PENDING in DB, but Meta has just APPROVED -> auto-refreshes and sends qrdine_bill_receipt_v1
+    const hotelPending = makeHotel("hotel-sync-1", "Sync Spice", {
+      whatsapp_provider_type: "custom",
+      whatsapp_waba_id: "888000111",
+      whatsapp_phone_number_id: "555000222",
+      whatsapp_access_token_enc: token,
+      whatsapp_connection_status: "connected",
+      whatsapp_templates_status: {
+        bill: { name: QRDINE_BILL_TEMPLATE_NAME, status: "PENDING", category: "UTILITY", language: "en" },
+      },
+    });
+    const sb1 = createPhase1MockSb({ hotels: [hotelPending] });
+    const sentBodies: any[] = [];
+    const resApprovedLive = await sendHotelWhatsappTestMessage(
+      sb1,
+      { hotelId: "hotel-sync-1", toPhone: "9876543210" },
+      {
+        fetchImpl: (async (url: any, init: any) => {
+          const u = String(url);
+          if (u.includes("/888000111/message_templates")) {
+            return new Response(
+              JSON.stringify({
+                data: [{ id: "tpl-b1", name: QRDINE_BILL_TEMPLATE_NAME, status: "APPROVED", category: "UTILITY", language: "en" }],
+              }),
+              { status: 200 }
+            );
+          }
+          if (u.includes("/555000222/messages")) {
+            sentBodies.push(JSON.parse(init.body));
+            return new Response(JSON.stringify({ messages: [{ id: "wamid.live.bill.1" }] }), { status: 200 });
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        }) as any,
+      }
+    );
+    assert.equal(resApprovedLive.usedTemplate, QRDINE_BILL_TEMPLATE_NAME);
+    assert.equal(resApprovedLive.billTemplateStatus, "APPROVED");
+    assert.match(resApprovedLive.note, /Bill Receipt template/i);
+    assert.equal(sentBodies[0].template.name, QRDINE_BILL_TEMPLATE_NAME);
+    assert.equal(sb1.hotels[0].whatsapp_templates_status?.bill?.status, "APPROVED");
+
+    // 2. Meta still PENDING -> falls back to hello_world with clear PENDING warning note
+    const sb2 = createPhase1MockSb({ hotels: [{ ...hotelPending }] });
+    const resStillPending = await sendHotelWhatsappTestMessage(
+      sb2,
+      { hotelId: "hotel-sync-1", toPhone: "9876543210" },
+      {
+        fetchImpl: (async (url: any) => {
+          const u = String(url);
+          if (u.includes("/888000111/message_templates")) {
+            return new Response(
+              JSON.stringify({
+                data: [{ id: "tpl-b1", name: QRDINE_BILL_TEMPLATE_NAME, status: "PENDING", category: "UTILITY", language: "en" }],
+              }),
+              { status: 200 }
+            );
+          }
+          if (u.includes("/555000222/messages")) {
+            return new Response(JSON.stringify({ messages: [{ id: "wamid.hw.1" }] }), { status: 200 });
+          }
+          throw new Error(`Unexpected URL: ${u}`);
+        }) as any,
+      }
+    );
+    assert.equal(resStillPending.usedTemplate, "hello_world");
+    assert.equal(resStillPending.billTemplateStatus, "PENDING");
+    assert.match(resStillPending.note, /PENDING approval in Meta/i);
+
+    // 3. Meta returns 190 expired token -> marks connection_status = "error" and surfaces clear error
+    const sb3 = createPhase1MockSb({ hotels: [{ ...hotelPending }] });
+    await assert.rejects(
+      () =>
+        sendHotelWhatsappTestMessage(
+          sb3,
+          { hotelId: "hotel-sync-1", toPhone: "9876543210" },
+          {
+            fetchImpl: (async () =>
+              new Response(
+                JSON.stringify({ error: { code: 190, error_subcode: 463, message: "Session has expired" } }),
+                { status: 401 }
+              )) as any,
+          }
+        ),
+      (err: any) => err instanceof WhatsappConnectError && /invalid or expired/i.test(err.message)
+    );
+    assert.equal(sb3.hotels[0].whatsapp_connection_status, "error");
+
+    // 4. sendWhatsappBill for connected Mode A hotel with APPROVED qrdine_bill_receipt_v1 sends 3 body params + button suffix
+    const sb4 = createPhase1MockSb({ hotels: [sb1.hotels[0]] });
+    let billSentPayload: any = null;
+    const billRes = await sendWhatsappBill(
+      "9876543210",
+      { id: "sess-modea-99", hotel_id: "hotel-sync-1", order_number: 55, total: 840 } as TableSession,
+      [] as SessionItem[],
+      sb1.hotels[0],
+      {
+        sb: sb4,
+        isProduction: true,
+        fetchImpl: (async (_u: any, init: any) => {
+          billSentPayload = JSON.parse(init.body);
+          return new Response(JSON.stringify({ messages: [{ id: "wamid.bill.modea.1" }] }), { status: 200 });
+        }) as any,
+      }
+    );
+    assert.equal(billRes?.ok, true);
+    assert.equal(billSentPayload.template.name, QRDINE_BILL_TEMPLATE_NAME);
+    assert.equal(billSentPayload.template.components[0].parameters.length, 3);
+    assert.equal(billSentPayload.template.components[1].type, "button");
+    assert.equal(billSentPayload.template.components[1].parameters[0].text, "sess-modea-99");
+  });
 });

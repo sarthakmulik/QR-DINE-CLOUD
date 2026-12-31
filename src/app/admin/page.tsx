@@ -1101,7 +1101,15 @@ export default function AdminPage() {
                     if (!res.ok || !d?.ok) {
                       setWaAssistFeedback(d?.error || "Connection failed");
                     } else {
-                      setWaAssistFeedback("Connected & templates synced!");
+                      const tpls = Object.values(d?.whatsapp?.templatesStatus || {}) as Array<{ status?: string }>;
+                      const anyFailed =
+                        Boolean(d?.hasTemplateErrors) ||
+                        tpls.some((t) => !t || t.status === "ERROR" || t.status === "REJECTED" || t.status === "MISSING");
+                      setWaAssistFeedback(
+                        anyFailed
+                          ? "Connected WhatsApp number, but one or more templates failed — check template status."
+                          : "Connected & templates synced!"
+                      );
                       setWaAssistForm((p) => ({ ...p, accessToken: "", twoStepPin: "" }));
                       loadData();
                     }

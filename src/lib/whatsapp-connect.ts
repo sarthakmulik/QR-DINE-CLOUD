@@ -167,7 +167,7 @@ function buildRequiredTemplateDefinitions(baseHttpsUrl: string) {
       components: [
         {
           type: "BODY",
-          text: "Thank you for dining at {{1}}! Your bill for order {{2}} is {{3}}.",
+          text: "Thank you for dining at {{1}}! Your bill for order {{2}} comes to {{3}}. Tap the button below to view your full bill. We hope to see you again soon.",
           example: {
             body_text: [["Spice Garden", "#104", "Rs. 420.00"]],
           },
@@ -193,7 +193,7 @@ function buildRequiredTemplateDefinitions(baseHttpsUrl: string) {
       components: [
         {
           type: "BODY",
-          text: "Hi {{1}}, special offer from {{2}}: {{3}}! Use code {{4}} (valid until {{5}}).",
+          text: "Hi {{1}}, here is a special offer for you from {{2}}: {{3}}. Please mention or enter the code {{4}} when you place your order to use this offer. The offer is valid until {{5}}, so do visit us before it ends. We look forward to serving you again.",
           example: {
             body_text: [["Guest", "Spice Garden", "20% Off Family Dinner", "DINE20", "31 Jan 2027"]],
           },
@@ -218,10 +218,14 @@ async function fetchWabaTemplatesMap(
   version: string,
   wabaId: string,
   accessToken: string,
-  fetchFn: typeof fetch
-): Promise<Record<string, WhatsappTemplateStatusInfo>> {
+  fetchFn: typeof fetch,
+  existingTemplatesStatus?: Record<string, WhatsappTemplateStatusInfo> | null
+): Promise<{
+  templatesStatus: Record<string, WhatsappTemplateStatusInfo>;
+  metaIdsByKey: Record<string, string>;
+}> {
   const res = await fetchFn(
-    `https://graph.facebook.com/${version}/${encodeURIComponent(wabaId)}/message_templates?fields=name,status,category,language&limit=100`,
+    `https://graph.facebook.com/${version}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,status,category,language,rejected_reason&limit=100`,
     {
       method: "GET",
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -249,32 +253,45 @@ async function fetchWabaTemplatesMap(
     }
   }
 
-  const map: Record<string, WhatsappTemplateStatusInfo> = {};
+  const templatesStatus: Record<string, WhatsappTemplateStatusInfo> = {};
+  const metaIdsByKey: Record<string, string> = {};
+
   for (const [key, tplName, cat] of [
     ["bill", QRDINE_BILL_TEMPLATE_NAME, "UTILITY"],
     ["promo", QRDINE_PROMO_TEMPLATE_NAME, "MARKETING"],
   ] as const) {
     const found = byName.get(tplName);
     if (found) {
-      map[key] = {
+      if (found.id) {
+        metaIdsByKey[key] = String(found.id);
+      }
+      const status = String(found.status || "PENDING").toUpperCase();
+      const rejectedReason = found.rejected_reason ? String(found.rejected_reason).trim() : "";
+      templatesStatus[key] = {
         name: tplName,
-        status: String(found.status || "PENDING").toUpperCase(),
+        status,
         category: String(found.category || cat),
         language: String(found.language || "en"),
-        error: null,
+        error:
+          status === "REJECTED"
+            ? rejectedReason
+              ? `Rejected by Meta (${rejectedReason})`
+              : "Rejected by Meta. Check WhatsApp Manager or reconnect to resubmit."
+            : null,
       };
     } else {
-      map[key] = {
+      const prev = existingTemplatesStatus?.[key];
+      templatesStatus[key] = {
         name: tplName,
-        status: "MISSING",
+        status: prev?.error ? (prev.status === "ERROR" ? "ERROR" : "MISSING") : "MISSING",
         category: cat,
         language: "en",
-        error: null,
+        error: prev?.error ?? null,
       };
     }
   }
 
-  return map;
+  return { templatesStatus, metaIdsByKey };
 }
 
 /**
@@ -540,16 +557,27 @@ export async function connectHotelWhatsappModeA(
   }
 
   // Step 3: Check & auto-create required templates in Meta WABA
-  let templatesStatus = await fetchWabaTemplatesMap(version, wabaId, plainToken, fetchFn);
+  const initialTplRes = await fetchWabaTemplatesMap(
+    version,
+    wabaId,
+    plainToken,
+    fetchFn
+  );
+  let templatesStatus = initialTplRes.templatesStatus;
+  const metaIdsByKey = initialTplRes.metaIdsByKey;
   const httpsBaseUrl = getTemplateBaseHttpsUrl(deps);
 
   if (!httpsBaseUrl) {
     for (const key of ["bill", "promo"] as const) {
-      if (templatesStatus[key]?.status === "MISSING") {
+      if (
+        templatesStatus[key]?.status === "MISSING" ||
+        templatesStatus[key]?.status === "REJECTED"
+      ) {
         templatesStatus[key] = {
           ...templatesStatus[key],
-          status: "ERROR",
-          error: "Set a public HTTPS APP_URL (e.g. https://qr-dine-cloud.vercel.app) before creating button templates.",
+          status: templatesStatus[key]?.status === "REJECTED" ? "REJECTED" : "ERROR",
+          error:
+            "Set a public HTTPS APP_URL (e.g. https://qr-dine-cloud.vercel.app) before creating button templates.",
         };
       }
     }
@@ -564,22 +592,29 @@ export async function connectHotelWhatsappModeA(
         continue;
       }
 
-      const tplRes = await fetchFn(
-        `https://graph.facebook.com/${version}/${encodeURIComponent(wabaId)}/message_templates`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${plainToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            name: def.name,
-            category: def.category,
-            language: def.language,
-            components: def.components,
-          }),
-        }
-      );
+      const existingMetaId = metaIdsByKey[def.key];
+      const endpoint =
+        existing?.status === "REJECTED" && existingMetaId
+          ? `https://graph.facebook.com/${version}/${encodeURIComponent(existingMetaId)}`
+          : `https://graph.facebook.com/${version}/${encodeURIComponent(wabaId)}/message_templates`;
+      const payload =
+        existing?.status === "REJECTED" && existingMetaId
+          ? { category: def.category, components: def.components }
+          : {
+              name: def.name,
+              category: def.category,
+              language: def.language,
+              components: def.components,
+            };
+
+      const tplRes = await fetchFn(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${plainToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
 
       const tplRaw = await tplRes.text();
       let tplData: any = {};
@@ -597,7 +632,9 @@ export async function connectHotelWhatsappModeA(
     }
 
     if (createdAny) {
-      templatesStatus = await fetchWabaTemplatesMap(version, wabaId, plainToken, fetchFn);
+      templatesStatus = (
+        await fetchWabaTemplatesMap(version, wabaId, plainToken, fetchFn)
+      ).templatesStatus;
     }
     for (const [k, msg] of Object.entries(creationErrors)) {
       if (!templatesStatus[k] || templatesStatus[k].status === "MISSING") {
@@ -606,9 +643,18 @@ export async function connectHotelWhatsappModeA(
           status: "ERROR",
           error: msg,
         };
+      } else if (templatesStatus[k].status === "REJECTED") {
+        templatesStatus[k] = {
+          ...templatesStatus[k],
+          error: msg,
+        };
       }
     }
   }
+
+  const hasTemplateErrors = Object.values(templatesStatus).some(
+    (t) => !t || t.status === "ERROR" || t.status === "REJECTED" || t.status === "MISSING"
+  );
 
   // Step 4: Persist verified Mode A connection cleanly
   const { data: updatedHotel, error: saveErr } = await sb
@@ -646,6 +692,7 @@ export async function connectHotelWhatsappModeA(
   return {
     ok: true,
     requiresPin: false,
+    hasTemplateErrors,
     whatsapp: sanitizeHotelWhatsappState(updatedHotel, modeBAvailable),
   };
 }
@@ -706,11 +753,12 @@ export async function refreshHotelWhatsappStatus(
     throw new WhatsappConnectError(errMsg, 400);
   }
 
-  const templatesStatus = await fetchWabaTemplatesMap(
+  const { templatesStatus } = await fetchWabaTemplatesMap(
     version,
     hotel.whatsapp_waba_id,
     plainToken,
-    fetchFn
+    fetchFn,
+    hotel.whatsapp_templates_status
   );
 
   const { data: updated, error: upErr } = await sb
@@ -765,7 +813,50 @@ export async function sendHotelWhatsappTestMessage(
     );
   }
 
-  const billTplStatus = hotel.whatsapp_templates_status?.bill?.status;
+  let billTplStatus = hotel.whatsapp_templates_status?.bill?.status;
+
+  // If the cached bill template is not yet APPROVED, check Meta live right now
+  // so newly approved templates work immediately without clicking Refresh Status first.
+  if (billTplStatus !== "APPROVED" && hotel.whatsapp_waba_id && hotel.whatsapp_access_token_enc) {
+    let plainToken = "";
+    try {
+      plainToken = decryptWhatsappSecret(hotel.whatsapp_access_token_enc);
+    } catch {
+      plainToken = "";
+    }
+
+    if (plainToken) {
+      try {
+        const refreshed = await fetchWabaTemplatesMap(
+          getMetaGraphApiVersion(),
+          hotel.whatsapp_waba_id,
+          plainToken,
+          deps?.fetchImpl ?? fetch,
+          hotel.whatsapp_templates_status
+        );
+        billTplStatus = refreshed.templatesStatus?.bill?.status;
+        await sb
+          .from("hotels")
+          .update({
+            whatsapp_templates_status: refreshed.templatesStatus,
+            whatsapp_connection_error: null,
+          })
+          .eq("id", hotel.id);
+      } catch (refreshErr) {
+        if (refreshErr instanceof WhatsappConnectError) {
+          await sb
+            .from("hotels")
+            .update({
+              whatsapp_connection_status: "error",
+              whatsapp_connection_error: refreshErr.message,
+            })
+            .eq("id", hotel.id);
+          throw refreshErr;
+        }
+      }
+    }
+  }
+
   const useBillTemplate = billTplStatus === "APPROVED";
 
   const sendRes = await sendWhatsappTemplateMessage(
@@ -773,7 +864,7 @@ export async function sendHotelWhatsappTestMessage(
       ? {
           phoneNumber: input.toPhone,
           templateName: QRDINE_BILL_TEMPLATE_NAME,
-          languageCode: "en",
+          languageCode: hotel.whatsapp_templates_status?.bill?.language || "en",
           bodyValues: [hotel.name, "#TEST-101", "Rs. 420.00"],
           buttonUrlSuffix: "00000000-0000-0000-0000-000000000001",
           hotel,
@@ -796,12 +887,26 @@ export async function sendHotelWhatsappTestMessage(
     { sb, fetchImpl: deps?.fetchImpl, appUrl: deps?.appUrl, isProduction: true }
   );
 
+  let note = sendRes.error || "Failed to send test message.";
+  if (sendRes.ok) {
+    if (useBillTemplate) {
+      note =
+        "Sent your Bill Receipt template (qrdine_bill_receipt_v1) — accepted by Meta (My Own WhatsApp shows Meta acceptance, not delivery receipts).";
+    } else if (billTplStatus === "REJECTED") {
+      note =
+        "Sent Meta's hello_world sample because Bill Receipt was REJECTED by Meta — check the template error above and click Reconnect & Sync Templates.";
+    } else {
+      note = `Sent Meta's hello_world sample because Bill Receipt (qrdine_bill_receipt_v1) is ${
+        billTplStatus || "PENDING"
+      } approval in Meta (review can take up to 24h). It will switch to Bill Receipt automatically once Meta approves it.`;
+    }
+  }
+
   return {
     ...sendRes,
+    billTemplateStatus: billTplStatus || "MISSING",
     usedTemplate: useBillTemplate ? QRDINE_BILL_TEMPLATE_NAME : "hello_world",
-    note: sendRes.ok
-      ? "Accepted by Meta (My Own WhatsApp shows Meta acceptance, not delivery receipts)."
-      : sendRes.error || "Failed to send test message.",
+    note,
   };
 }
 

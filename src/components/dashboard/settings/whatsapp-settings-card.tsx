@@ -104,7 +104,10 @@ export function WhatsappSettingsCard({
   // Test message box
   const [testPhone, setTestPhone] = useState("");
   const [sendingTest, setSendingTest] = useState(false);
-  const [testFeedback, setTestFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [testFeedback, setTestFeedback] = useState<{
+    type: "success" | "warning" | "error";
+    text: string;
+  } | null>(null);
 
   const onBillEnabledChangeRef = useRef(onBillEnabledChange);
   useEffect(() => {
@@ -199,10 +202,25 @@ export function WhatsappSettingsCard({
       setAccessToken("");
       setTwoStepPin("");
       setShowPinInput(false);
-      setStatusMessage({
-        type: "success",
-        text: "Connected! Your number is ready and bill/offer templates were set up in Meta.",
-      });
+
+      const tplValues = Object.values(data?.whatsapp?.templatesStatus || {}) as TemplateStatus[];
+      const anyTemplateFailed =
+        Boolean(data?.hasTemplateErrors) ||
+        tplValues.some(
+          (t) => !t || t.status === "ERROR" || t.status === "REJECTED" || t.status === "MISSING"
+        );
+
+      if (anyTemplateFailed) {
+        setStatusMessage({
+          type: "error",
+          text: "Connected your WhatsApp number, but message templates need attention — see the errors below.",
+        });
+      } else {
+        setStatusMessage({
+          type: "success",
+          text: "Connected! Your number is ready and bill/offer templates were set up in Meta.",
+        });
+      }
       loadWhatsapp(false);
     } catch {
       setStatusMessage({ type: "error", text: "Network error while connecting to Meta." });
@@ -248,10 +266,12 @@ export function WhatsappSettingsCard({
           type: "error",
           text: data?.error || "Test message failed. Make sure the phone number can receive messages.",
         });
+        loadWhatsapp(false);
         return;
       }
+      const usedHelloWorld = data?.result?.usedTemplate === "hello_world";
       setTestFeedback({
-        type: "success",
+        type: usedHelloWorld ? "warning" : "success",
         text: data?.result?.note || "Accepted by Meta.",
       });
       loadWhatsapp(false);
@@ -645,7 +665,15 @@ export function WhatsappSettingsCard({
                   Messages sent from your own number display as <strong>accepted</strong> (not delivered).
                 </p>
                 {testFeedback && (
-                  <p className={`text-xs font-medium ${testFeedback.type === "success" ? "text-emerald-700 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
+                  <p
+                    className={`text-xs font-medium ${
+                      testFeedback.type === "success"
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : testFeedback.type === "warning"
+                          ? "text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2"
+                          : "text-red-600 dark:text-red-400"
+                    }`}
+                  >
                     {testFeedback.text}
                   </p>
                 )}
