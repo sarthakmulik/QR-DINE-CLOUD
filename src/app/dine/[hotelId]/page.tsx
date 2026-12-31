@@ -24,7 +24,7 @@ export default async function QuickServicePageServer({
     sb
       .from("hotels")
       .select(
-        "id, name, logo, plan, welcome_animation_enabled, welcome_animation_preset, status, service_type, customizations, payment_settings, upi_id, whatsapp_promotions_enabled, whatsapp_connection_status"
+        "id, name, logo, plan, welcome_animation_enabled, welcome_animation_preset, status, service_type, customizations, payment_settings, upi_id, whatsapp_promotions_enabled, whatsapp_connection_status, whatsapp_bill_enabled, whatsapp_provider_type, whatsapp_paused, is_repeating_customer_discount_enabled"
       )
       .eq("id", hotelId)
       .maybeSingle(),

@@ -6,6 +6,7 @@ import { ShoppingBag, Plus, Minus, X, AlertCircle, Bell, Star, CheckCircle, Tick
 import QRCode from "qrcode";
 import { generateBrandColors } from "@/lib/theme";
 import { WelcomeAnimation } from "@/components/ui/WelcomeAnimation";
+import { normalizePhoneE164 } from "@/lib/phone";
 
 interface MenuItem {
   id: string;
@@ -62,6 +63,8 @@ type PageState =
       hotelPlan: string;
       taxRate: number;
       isPhoneMandatory: boolean;
+      phoneReasonText?: string | null;
+      sessionHasCustomerPhone?: boolean;
       whatsappPromotionsActive?: boolean;
       sessionId: string | null;
       orderNumber?: number | null;
@@ -943,11 +946,12 @@ export default function DineClient({
   const [loyaltyDiscount, setLoyaltyDiscount] = useState<{ type: string; percent: number; name: string | null } | null>(null);
   const [checkingLoyalty, setCheckingLoyalty] = useState(false);
 
-  // Check loyalty discount when phone number is complete
+  // Check loyalty discount when phone number normalizes validly
   useEffect(() => {
-    if (customerPhone.length === 10 && hotelId) {
+    const normalized = normalizePhoneE164(customerPhone);
+    if (normalized && hotelId) {
       setCheckingLoyalty(true);
-      fetch(`/api/dine/${hotelId}/customer?phone=${customerPhone}`)
+      fetch(`/api/dine/${hotelId}/customer?phone=${encodeURIComponent(normalized)}`)
         .then(res => res.json())
         .then(data => {
           if (data.discountPercent > 0) {
@@ -1053,7 +1057,12 @@ export default function DineClient({
         sessionStorage.setItem(`hotel_logo_${hotelId}`, data.hotel.logo || "");
         sessionStorage.setItem(`hotel_plan_${hotelId}`, data.hotel.plan);
         sessionStorage.setItem(`hotel_tax_rate_${hotelId}`, String(data.hotel.taxRate));
-        sessionStorage.setItem(`hotel_phone_mandatory_${hotelId}`, String(data.hotel.isRepeatingCustomerDiscountEnabled));
+        sessionStorage.setItem(`hotel_phone_mandatory_${hotelId}`, String(Boolean(data.hotel.phoneRequired)));
+        if (data.hotel.phoneReasonText) {
+          sessionStorage.setItem(`hotel_phone_reason_${hotelId}`, data.hotel.phoneReasonText);
+        } else {
+          sessionStorage.removeItem(`hotel_phone_reason_${hotelId}`);
+        }
       }
       setState((prev) => {
         return {
@@ -1136,7 +1145,12 @@ export default function DineClient({
       sessionStorage.setItem(`hotel_logo_${hotelId}`, data.hotel.logo || "");
       sessionStorage.setItem(`hotel_plan_${hotelId}`, data.hotel.plan);
       sessionStorage.setItem(`hotel_tax_rate_${hotelId}`, String(data.hotel.taxRate));
-      sessionStorage.setItem(`hotel_phone_mandatory_${hotelId}`, String(data.hotel.isRepeatingCustomerDiscountEnabled));
+      sessionStorage.setItem(`hotel_phone_mandatory_${hotelId}`, String(Boolean(data.hotel.phoneRequired)));
+      if (data.hotel.phoneReasonText) {
+        sessionStorage.setItem(`hotel_phone_reason_${hotelId}`, data.hotel.phoneReasonText);
+      } else {
+        sessionStorage.removeItem(`hotel_phone_reason_${hotelId}`);
+      }
     }
     if (data.categories && !sessionOnly) {
       sessionStorage.setItem(`menu_${hotelId}`, JSON.stringify(data.categories));
@@ -1165,6 +1179,10 @@ export default function DineClient({
       const newRunningItems = data.session ? data.session.items : [];
       const newRunningSubtotal = data.session ? data.session.subtotal : 0;
 
+      const newPhoneMandatory = Boolean(data.hotel.phoneRequired);
+      const newPhoneReason = data.hotel.phoneReasonText ?? null;
+      const newSessionHasPhone = Boolean(data.session?.hasCustomerPhone);
+
       if (prev.type === "menu") {
         // Prevent layout stutters by bailing out if nothing actually changed
         const isSameItems = JSON.stringify(prev.runningItems) === JSON.stringify(newRunningItems);
@@ -1174,6 +1192,9 @@ export default function DineClient({
           isSameItems &&
           prev.runningSubtotal === newRunningSubtotal &&
           prev.sessionId === newSessionId &&
+          prev.isPhoneMandatory === newPhoneMandatory &&
+          prev.phoneReasonText === newPhoneReason &&
+          prev.sessionHasCustomerPhone === newSessionHasPhone &&
           isSameCategories
         ) {
           return prev;
@@ -1186,7 +1207,9 @@ export default function DineClient({
         hotelLogo: data.hotel.logo,
         hotelPlan: data.hotel.plan,
         taxRate: data.hotel.taxRate !== undefined && data.hotel.taxRate !== null ? data.hotel.taxRate : 5,
-        isPhoneMandatory: data.hotel.isRepeatingCustomerDiscountEnabled ?? true,
+        isPhoneMandatory: newPhoneMandatory,
+        phoneReasonText: newPhoneReason,
+        sessionHasCustomerPhone: newSessionHasPhone,
         whatsappPromotionsActive: Boolean(data.hotel.whatsappPromotionsActive),
         sessionId: newSessionId,
         categories,
@@ -1430,7 +1453,9 @@ export default function DineClient({
           hotelLogo: sessionStorage.getItem(`hotel_logo_${hotelId}`) || null,
           hotelPlan: sessionStorage.getItem(`hotel_plan_${hotelId}`) || "basic",
           taxRate: Number(sessionStorage.getItem(`hotel_tax_rate_${hotelId}`) || 5),
-          isPhoneMandatory: sessionStorage.getItem(`hotel_phone_mandatory_${hotelId}`) !== "false",
+          isPhoneMandatory: sessionStorage.getItem(`hotel_phone_mandatory_${hotelId}`) === "true",
+          phoneReasonText: sessionStorage.getItem(`hotel_phone_reason_${hotelId}`) || null,
+          sessionHasCustomerPhone: false,
           sessionId: null,
           categories,
           runningItems: [],
@@ -1505,7 +1530,7 @@ export default function DineClient({
           signature: sign,
           reason: "cash_collection",
           sessionId: state.type === "checkout" ? state.sessionId : null,
-          customerPhone: customerPhone && customerPhone.length === 10 ? customerPhone : undefined
+          customerPhone: normalizePhoneE164(customerPhone) || undefined
         }),
       });
       const data = await res.json();
@@ -1718,7 +1743,13 @@ export default function DineClient({
   async function placeOrder() {
     if (cart.length === 0) return;
 
-    if (state.type === "menu" && state.isPhoneMandatory && !state.sessionId && (!customerName || customerPhone.length !== 10)) {
+    const normalizedPhone = normalizePhoneE164(customerPhone);
+    if (
+      state.type === "menu" &&
+      state.isPhoneMandatory &&
+      !state.sessionHasCustomerPhone &&
+      (!customerName.trim() || !normalizedPhone)
+    ) {
       setShowIdentityModal(true);
       setShowCart(false);
       return;
@@ -1750,7 +1781,7 @@ export default function DineClient({
           })),
           sessionId: state.type === "menu" ? state.sessionId : undefined,
           customerName: customerName || undefined,
-          customerPhone: customerPhone || undefined,
+          customerPhone: normalizedPhone || undefined,
           whatsappOptIn: whatsappOptIn || undefined,
         }),
       });
@@ -1785,7 +1816,10 @@ export default function DineClient({
         setCart(cartSnapshot);
         setShowCart(true);
         setState(prevState);
-        showToast(data.error || "Failed to place order. Please try again.", "error");
+        if (data.error === "phone_required" || data.error === "invalid_phone") {
+          setShowIdentityModal(true);
+        }
+        showToast(data.message || data.error || "Failed to place order. Please try again.", "error");
       }
       // On success — state already shows "confirmed" from optimistic update
     } catch {
@@ -2024,7 +2058,7 @@ export default function DineClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sessionId: state.sessionId,
-          customerPhone: customerPhone && customerPhone.length === 10 ? customerPhone : undefined,
+          customerPhone: normalizePhoneE164(customerPhone) || undefined,
           whatsappOptIn: whatsappOptIn || undefined,
         })
       });
@@ -2296,24 +2330,24 @@ export default function DineClient({
               isDark ? "bg-slate-900 border-white/15" : "bg-white border-gray-200"
             }`}>
               <label htmlFor="checkout-whatsapp" className={`block text-xs font-bold uppercase tracking-wider mb-2 ${isDark ? "text-slate-300" : "text-gray-700"}`}>
-                WhatsApp Number for e-Bill (Optional)
+                {typeof window !== "undefined" &&
+                sessionStorage.getItem(`hotel_phone_reason_${hotelId}`)?.includes("WhatsApp")
+                  ? "WhatsApp Number for e-Bill (Optional)"
+                  : "Phone Number (Optional)"}
               </label>
-              <div className="relative">
-                <span className={`absolute left-3 top-1/2 -translate-y-1/2 font-bold text-sm ${isDark ? "text-slate-300" : "text-gray-600"}`}>+91</span>
-                <input
-                  id="checkout-whatsapp"
-                  type="tel"
-                  maxLength={10}
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, ''))}
-                  placeholder="9999999999"
-                  className={`w-full pl-11 pr-4 py-3 rounded-xl text-base font-semibold outline-none transition-colors ${
-                    isDark
-                      ? "bg-slate-800 border border-white/20 text-white placeholder:text-slate-400 focus:border-brand-400"
-                      : "bg-gray-50 border border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-brand-500 focus:bg-white"
-                  }`}
-                />
-              </div>
+              <input
+                id="checkout-whatsapp"
+                type="tel"
+                maxLength={20}
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value.replace(/[^\d+\-\s()]/g, ''))}
+                placeholder="e.g. 9876543210 or +1 555 669 4031"
+                className={`w-full px-4 py-3 rounded-xl text-base font-semibold outline-none transition-colors ${
+                  isDark
+                    ? "bg-slate-800 border border-white/20 text-white placeholder:text-slate-400 focus:border-brand-400"
+                    : "bg-gray-50 border border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-brand-500 focus:bg-white"
+                }`}
+              />
               {promotionsActive && (
                 <label className={`mt-3 flex items-start gap-2.5 text-xs leading-snug cursor-pointer ${isDark ? "text-slate-300" : "text-gray-600"}`}>
                   <input
@@ -3483,7 +3517,8 @@ export default function DineClient({
             {/* Form Content */}
             <div className="p-5 space-y-5 overflow-y-auto">
               <p className={`text-sm ${isDark ? "text-slate-300" : "text-gray-700"} font-medium leading-relaxed`}>
-                Please enter your details to start the session. We use this to verify your table and securely process your order.
+                {(state.type === "menu" && state.phoneReasonText) ||
+                  "Please enter your details to start the session. We use this to verify your table and securely process your order."}
               </p>
 
               <div className="space-y-4">
@@ -3509,22 +3544,27 @@ export default function DineClient({
                   <label htmlFor="dine-customer-phone" className={`block text-xs font-bold uppercase tracking-wider ${isDark ? "text-slate-300" : "text-gray-700"}`}>
                     Phone Number
                   </label>
-                  <div className="relative">
-                    <span className={`absolute left-4 top-1/2 -translate-y-1/2 font-bold text-sm ${isDark ? "text-slate-300" : "text-gray-600"}`}>+91</span>
-                    <input
-                      id="dine-customer-phone"
-                      type="tel"
-                      maxLength={10}
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value.replace(/\D/g, ''))}
-                      placeholder="9999999999"
-                      className={`w-full pl-12 pr-4 py-3 rounded-2xl text-base font-semibold outline-none transition-colors ${
-                        isDark
-                          ? "bg-slate-800 border border-white/20 text-white placeholder:text-slate-400 focus:border-brand-400"
-                          : "bg-gray-50 border border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-brand-500 focus:bg-white"
-                      }`}
-                    />
-                  </div>
+                  <input
+                    id="dine-customer-phone"
+                    type="tel"
+                    maxLength={20}
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value.replace(/[^\d+\-\s()]/g, ''))}
+                    placeholder="e.g. 9876543210 or +1 555 669 4031"
+                    className={`w-full px-4 py-3 rounded-2xl text-base font-semibold outline-none transition-colors ${
+                      isDark
+                        ? "bg-slate-800 border border-white/20 text-white placeholder:text-slate-400 focus:border-brand-400"
+                        : "bg-gray-50 border border-gray-300 text-gray-900 placeholder:text-gray-500 focus:border-brand-500 focus:bg-white"
+                    }`}
+                  />
+                  <p className={`text-xs ${isDark ? "text-slate-400" : "text-gray-500"}`}>
+                    Accepts a 10-digit Indian number or an international number with +country code.
+                  </p>
+                  {customerPhone.trim().length > 0 && !normalizePhoneE164(customerPhone) && (
+                    <p className="text-xs font-semibold text-red-500">
+                      Please enter a valid 10-digit Indian number or international +country number.
+                    </p>
+                  )}
                   {promotionsActive && (
                     <label className={`mt-2.5 flex items-start gap-2.5 text-xs leading-snug cursor-pointer ${isDark ? "text-slate-300" : "text-gray-600"}`}>
                       <input
@@ -3544,7 +3584,7 @@ export default function DineClient({
               <button
                 type="button"
                 onClick={placeOrder}
-                disabled={ordering || !customerName.trim() || customerPhone.length !== 10}
+                disabled={ordering || !customerName.trim() || !normalizePhoneE164(customerPhone)}
                 className="w-full min-h-[52px] py-4 mt-2 rounded-2xl font-black text-base tracking-wide transition-colors active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 style={{
                   backgroundColor: "rgb(var(--brand-rgb))",

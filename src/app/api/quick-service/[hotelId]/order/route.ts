@@ -7,7 +7,8 @@ import {
   recordCustomerWhatsappOptIn,
 } from "@/lib/session-service";
 import { revalidateTag } from "next/cache";
-import { mapPublicQuickServiceSession } from "@/lib/types";
+import { getCustomerPhoneRequirement, mapPublicQuickServiceSession } from "@/lib/types";
+import type { Hotel } from "@/lib/types";
 import { attachQuickServiceOrderCookie } from "@/lib/order-cookie";
 import { normalizePhoneE164 } from "@/lib/phone";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
@@ -74,7 +75,17 @@ export async function POST(
 
     const body = await req.json();
     const { items, paymentMethod, orderType, customerPhone, whatsappOptIn } = body;
+    const rawPhoneStr = typeof customerPhone === "string" ? customerPhone.trim() : "";
     const normalizedCustomerPhone = normalizePhoneE164(customerPhone);
+    if (rawPhoneStr.length > 0 && !normalizedCustomerPhone) {
+      return NextResponse.json(
+        {
+          error:
+            "Please enter a valid 10-digit Indian phone number or international number with +country code.",
+        },
+        { status: 400 }
+      );
+    }
 
     // ── Basic shape validation ────────────────────────────────────────────────
     if (!Array.isArray(items) || items.length === 0 || !paymentMethod) {
@@ -104,6 +115,31 @@ export async function POST(
     // ─────────────────────────────────────────────────────────────────────────
 
     const sb = createAdminClient();
+
+    // Enforce phoneRequired before creating any draft session or touching items
+    const { data: hotelMeta } = await sb
+      .from("hotels")
+      .select(
+        "id, whatsapp_bill_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, is_repeating_customer_discount_enabled"
+      )
+      .eq("id", hotelId)
+      .maybeSingle();
+
+    if (!hotelMeta) {
+      return NextResponse.json({ error: "Restaurant not found" }, { status: 404 });
+    }
+
+    const { phoneRequired, phoneReasonText } = getCustomerPhoneRequirement(hotelMeta as Hotel);
+    if (phoneRequired && !normalizedCustomerPhone) {
+      return NextResponse.json(
+        {
+          error: phoneReasonText
+            ? `Phone number is required. ${phoneReasonText}`
+            : "Please enter a valid phone number before ordering.",
+        },
+        { status: 400 }
+      );
+    }
 
     // ── Fetch authoritative prices from the DB (price injection prevention) ──
     const menuItemIds: string[] = items.map((i: any) => i.menuItemId);

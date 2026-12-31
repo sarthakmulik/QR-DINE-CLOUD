@@ -4,7 +4,7 @@ import { getOrCreateOpenSession, addItemToSession, recalculateSessionTotals, rec
 import { normalizePhoneE164 } from "@/lib/phone";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 import type { Hotel, MenuItem, SessionItem, TableSession } from "@/lib/types";
-import { mapPublicHotel, sanitizePublicTableSession } from "@/lib/types";
+import { getCustomerPhoneRequirement, mapPublicHotel, sanitizePublicTableSession } from "@/lib/types";
 import { verifyTableSignature } from "@/lib/crypto";
 import { sendStaffPush, sendStaffPushSequential } from "@/lib/push";
 import crypto from "crypto";
@@ -45,6 +45,15 @@ export async function POST(
       whatsappOptIn?: boolean
     };
     const normalizedCustomerPhone = normalizePhoneE164(customerPhone) || undefined;
+    if (customerPhone && String(customerPhone).trim().length > 0 && !normalizedCustomerPhone) {
+      return NextResponse.json(
+        {
+          error: "invalid_phone",
+          message: "Please enter a valid 10-digit Indian phone number or international number with +country code.",
+        },
+        { status: 400 }
+      );
+    }
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: "No items provided" }, { status: 400 });
@@ -71,7 +80,69 @@ export async function POST(
       menuItemIds.push(item.menuItemId);
     }
 
-    // Fingerprint hashing to prevent client order replay spam within 5 seconds
+    const sb = createAdminClient();
+
+    // Batch-fetch all menu items + hotel status in PARALLEL (not serial per item)
+    const [menuItemsRes, hotelRes] = await Promise.all([
+      sb.from("menu_items")
+        .select("id, name, price, is_available, parent_item_id, menu_categories(name)")
+        .in("id", menuItemIds)
+        .eq("hotel_id", hotelId)
+        .eq("is_available", true),
+      sb.from("hotels")
+        .select("status, plan, secure_qr, whatsapp_promotions_enabled, whatsapp_bill_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, is_repeating_customer_discount_enabled")
+        .eq("id", hotelId)
+        .maybeSingle(),
+    ]);
+
+    const { searchParams } = new URL(req.url);
+    const signature = searchParams.get("sign");
+
+    const hotel = hotelRes.data;
+    if (!hotel) {
+      return NextResponse.json({ error: "Restaurant not found" }, { status: 404 });
+    }
+
+    if (hotel.secure_qr && !verifyTableSignature(hotelId, tableNumber, signature)) {
+      return NextResponse.json({ error: "invalid_qr" }, { status: 403 });
+    }
+
+    if (hotel.status === "paused" || hotel.status === "suspended") {
+      return NextResponse.json({ error: "This restaurant is currently not accepting orders." }, { status: 403 });
+    }
+
+    const { phoneRequired, phoneReasonText } = getCustomerPhoneRequirement(hotel as Hotel);
+    if (phoneRequired && !normalizedCustomerPhone) {
+      // Allow adding items if this table's active session already has a saved phone number.
+      const existingQuery = sb
+        .from("table_sessions")
+        .select("id, customer_phone")
+        .eq("hotel_id", hotelId);
+
+      const { data: activeSession } = expectedSessionId
+        ? await existingQuery.eq("id", expectedSessionId).maybeSingle()
+        : await existingQuery
+            .eq("table_number", tableNumber)
+            .in("status", ["open", "checkout_initiated", "bill_printed"])
+            .order("start_time", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+      const existingSessionHasPhone = Boolean(normalizePhoneE164(activeSession?.customer_phone));
+      if (!existingSessionHasPhone) {
+        return NextResponse.json(
+          {
+            error: "phone_required",
+            message: phoneReasonText
+              ? `Phone number is required. ${phoneReasonText}`
+              : "Please enter a valid phone number before ordering.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    // Fingerprint hashing to prevent duplicate accidental order submission within 5 seconds
     const payloadString = JSON.stringify(
       items
         .map((i) => ({ id: i.menuItemId, q: i.quantity }))
@@ -91,34 +162,6 @@ export async function POST(
       );
     }
     lastOrderHash.set(tableKey, { hash: fingerprint, timestamp: Date.now() });
-
-    const sb = createAdminClient();
-
-    // Batch-fetch all menu items + hotel status in PARALLEL (not serial per item)
-    const [menuItemsRes, hotelRes] = await Promise.all([
-      sb.from("menu_items")
-        .select("id, name, price, is_available, parent_item_id, menu_categories(name)")
-        .in("id", menuItemIds)
-        .eq("hotel_id", hotelId)
-        .eq("is_available", true),
-      sb.from("hotels").select("status, plan, secure_qr, whatsapp_promotions_enabled").eq("id", hotelId).maybeSingle(),
-    ]);
-
-    const { searchParams } = new URL(req.url);
-    const signature = searchParams.get("sign");
-
-    const hotel = hotelRes.data;
-    if (!hotel) {
-      return NextResponse.json({ error: "Restaurant not found" }, { status: 404 });
-    }
-
-    if (hotel.secure_qr && !verifyTableSignature(hotelId, tableNumber, signature)) {
-      return NextResponse.json({ error: "invalid_qr" }, { status: 403 });
-    }
-
-    if (hotel.status === "paused" || hotel.status === "suspended") {
-      return NextResponse.json({ error: "This restaurant is currently not accepting orders." }, { status: 403 });
-    }
 
     // Build a lookup map for O(1) price lookup
     const menuItemMap = new Map<string, { id: string; name: string; price: number; category_name?: string; parent_item_id?: string | null }>(

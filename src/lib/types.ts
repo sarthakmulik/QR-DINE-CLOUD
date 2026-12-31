@@ -333,6 +333,55 @@ export function mapHotel(h: Hotel) {
   };
 }
 
+export function isWhatsappBillReady(
+  h: Pick<
+    Hotel,
+    | "whatsapp_bill_enabled"
+    | "whatsapp_provider_type"
+    | "whatsapp_connection_status"
+    | "whatsapp_paused"
+  >
+): boolean {
+  return (
+    Boolean(h.whatsapp_bill_enabled) &&
+    h.whatsapp_provider_type === "custom" &&
+    h.whatsapp_connection_status === "connected" &&
+    !h.whatsapp_paused
+  );
+}
+
+export function isRepeatingDiscountEnabled(
+  h: Pick<Hotel, "is_repeating_customer_discount_enabled">
+): boolean {
+  return h.is_repeating_customer_discount_enabled ?? true;
+}
+
+export function getCustomerPhoneRequirement(
+  h: Pick<
+    Hotel,
+    | "whatsapp_bill_enabled"
+    | "whatsapp_provider_type"
+    | "whatsapp_connection_status"
+    | "whatsapp_paused"
+    | "is_repeating_customer_discount_enabled"
+  >
+): { phoneRequired: boolean; phoneReasonText: string | null } {
+  const billReady = isWhatsappBillReady(h);
+  const discountOn = isRepeatingDiscountEnabled(h);
+  const phoneRequired = billReady || discountOn;
+
+  let phoneReasonText: string | null = null;
+  if (billReady && discountOn) {
+    phoneReasonText = "We'll send your bill on WhatsApp and check your loyalty rewards.";
+  } else if (billReady) {
+    phoneReasonText = "We'll send your bill on WhatsApp.";
+  } else if (discountOn) {
+    phoneReasonText = "We'll check your loyalty rewards and repeat-visit discounts.";
+  }
+
+  return { phoneRequired, phoneReasonText };
+}
+
 /** Strict allow-list mapper for unauthenticated customer-facing pages and APIs */
 export function mapPublicHotel(
   h: Hotel,
@@ -367,6 +416,8 @@ export function mapPublicHotel(
       }
     : { qsTheme: "neo_brutalism" };
 
+  const { phoneRequired, phoneReasonText } = getCustomerPhoneRequirement(h);
+
   return {
     id: h.id,
     name: h.name,
@@ -377,7 +428,8 @@ export function mapPublicHotel(
     taxRate: Number(h.tax_rate),
     welcomeAnimationEnabled: h.welcome_animation_enabled ?? true,
     welcomeAnimationPreset: h.welcome_animation_preset || "elegant",
-    isRepeatingCustomerDiscountEnabled: h.is_repeating_customer_discount_enabled ?? true,
+    phoneRequired,
+    phoneReasonText,
     whatsappPromotionsActive: Boolean(
       opts?.promotionsFeatureEnabled &&
         h.whatsapp_promotions_enabled &&
@@ -424,9 +476,14 @@ export function mapPublicQuickServiceSession(s: {
 
 /** Strips customer PII & internal fields from mapped TableSession for public dine-in routes */
 export function sanitizePublicTableSession<T extends Record<string, any>>(session: T) {
+  const hasCustomerPhone = Boolean(
+    session.customerPhone || session.customer_phone
+  );
+
   const {
     customerName: _customerName,
     customerPhone: _customerPhone,
+    customer_phone: _rawCustomerPhone,
     customerAddress: _customerAddress,
     deliveryPartnerName: _deliveryPartnerName,
     deliveryPartnerPhone: _deliveryPartnerPhone,
@@ -443,7 +500,7 @@ export function sanitizePublicTableSession<T extends Record<string, any>>(sessio
     cancelled_by: _cancelledBy,
     ...safeSession
   } = session;
-  return safeSession;
+  return { ...safeSession, hasCustomerPhone };
 }
 
 export function mapSessionItem(i: any) {

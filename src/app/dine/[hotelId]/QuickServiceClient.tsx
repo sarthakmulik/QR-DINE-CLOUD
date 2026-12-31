@@ -13,6 +13,7 @@ import { createClient } from "@/lib/supabase/client";
 import { WelcomeAnimation } from "@/components/ui/WelcomeAnimation";
 import { qsThemes } from "@/lib/qs-themes";
 import { hexToRgbString, getContrastTextColor, ensureAccessibleForeground } from "@/lib/theme";
+import { normalizePhoneE164 } from "@/lib/phone";
 
 type MappedMenuItem = {
   id: string;
@@ -500,6 +501,20 @@ export default function QuickServiceClient({
   }
 
   async function handleConfirmOrder() {
+    const qsPhoneRequired = Boolean((hotel as any)?.phoneRequired);
+    const normalizedQsPhone = normalizePhoneE164(qsCustomerPhone);
+    if (qsPhoneRequired && !normalizedQsPhone) {
+      showUiError(
+        (hotel as any)?.phoneReasonText
+          ? `Please enter a valid phone number. ${(hotel as any).phoneReasonText}`
+          : "Please enter a valid 10-digit Indian or international phone number."
+      );
+      return;
+    }
+    if (qsCustomerPhone.trim().length > 0 && !normalizedQsPhone) {
+      showUiError("Please enter a valid 10-digit Indian or international phone number.");
+      return;
+    }
     if (!paymentMethod) {
       showUiError("Please select a payment method");
       return;
@@ -514,7 +529,7 @@ export default function QuickServiceClient({
           items: cart.map(i => ({ menuItemId: i.id, name: i.name, price: i.price, quantity: i.quantity })),
           paymentMethod,
           orderType: mode === 'takeaway' ? 'takeaway' : 'direct',
-          customerPhone: qsCustomerPhone.trim() || undefined,
+          customerPhone: normalizedQsPhone || undefined,
           whatsappOptIn: qsWhatsappOptIn || undefined,
         }),
       });
@@ -1341,34 +1356,55 @@ export default function QuickServiceClient({
             </div>
 
             <div className="pt-4 mt-2 space-y-3">
-              {(hotel as any)?.whatsappPromotionsActive && (
+              {((hotel as any)?.phoneRequired || (hotel as any)?.whatsappPromotionsActive) && (
                 <div className="rounded-xl border border-gray-200 p-3 space-y-2 bg-white/70">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-700">
-                    WhatsApp Number (Optional)
+                  <label htmlFor="qs-customer-phone" className="block text-xs font-bold uppercase tracking-wider text-gray-700">
+                    {(hotel as any)?.phoneRequired ? "Phone Number *" : "WhatsApp Number (Optional)"}
                   </label>
+                  {(hotel as any)?.phoneReasonText && (
+                    <p className="text-xs text-gray-600 leading-snug">
+                      {(hotel as any).phoneReasonText}
+                    </p>
+                  )}
                   <input
+                    id="qs-customer-phone"
                     type="tel"
-                    maxLength={13}
+                    maxLength={20}
                     value={qsCustomerPhone}
-                    onChange={(e) => setQsCustomerPhone(e.target.value.replace(/[^\d+]/g, ""))}
-                    placeholder="e.g. 9876543210"
+                    onChange={(e) => setQsCustomerPhone(e.target.value.replace(/[^\d+\-\s()]/g, ""))}
+                    placeholder="e.g. 9876543210 or +1 555 669 4031"
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-base text-gray-900 bg-white"
                   />
-                  <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={qsWhatsappOptIn}
-                      onChange={(e) => setQsWhatsappOptIn(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
-                    />
-                    <span>
-                      Yes, send me offers &amp; updates on WhatsApp from{" "}
-                      <strong>{hotel?.name || "this restaurant"}</strong>. (Unsubscribe anytime)
-                    </span>
-                  </label>
+                  {qsCustomerPhone.trim().length > 0 && !normalizePhoneE164(qsCustomerPhone) && (
+                    <p className="text-xs font-medium text-red-600">
+                      Enter a valid 10-digit Indian number or international number with +country code.
+                    </p>
+                  )}
+                  {(hotel as any)?.whatsappPromotionsActive && (
+                    <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={qsWhatsappOptIn}
+                        onChange={(e) => setQsWhatsappOptIn(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
+                      />
+                      <span>
+                        Yes, send me offers &amp; updates on WhatsApp from{" "}
+                        <strong>{hotel?.name || "this restaurant"}</strong>. (Unsubscribe anytime)
+                      </span>
+                    </label>
+                  )}
                 </div>
               )}
-              <Button onClick={handleConfirmOrder} className={`w-full min-h-[56px] h-14 text-base sm:text-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${t.btnPrimary}`} disabled={isProcessing || !paymentMethod}>
+              <Button
+                onClick={handleConfirmOrder}
+                className={`w-full min-h-[56px] h-14 text-base sm:text-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${t.btnPrimary}`}
+                disabled={
+                  isProcessing ||
+                  !paymentMethod ||
+                  (Boolean((hotel as any)?.phoneRequired) && !normalizePhoneE164(qsCustomerPhone))
+                }
+              >
                 <span className="flex items-center justify-center">
                   {isProcessing ? <><Loader2 className="w-5 h-5 mr-2 animate-spin" /> Processing...</> : `Confirm & Pay ${formatINR(cartTotal)}`}
                 </span>
