@@ -1,10 +1,21 @@
 import { logAudit } from "./audit";
-import { buildSafeCsv, recordHotelOptOutTombstone } from "./customer-privacy";
+import {
+  buildSafeCsv,
+  hasHotelOptOutOrErasureTombstone,
+  recordHotelOptOutTombstone,
+} from "./customer-privacy";
+import {
+  buildImportConsentDeclaration,
+  IMPORT_CONSENT_DECLARATION_VERSION,
+  parseConsentDate,
+  parseConsentMethod,
+} from "./customer-import";
 import { maskPhoneLast4, normalizePhoneE164 } from "./phone";
 import {
   assertPhoneCryptoConfigured,
   computePhoneHash,
   extractPhoneLast4,
+  protectPhone,
   resolveDecryptedPhone,
 } from "./phone-crypto";
 import { consumeRateLimit } from "./rate-limit";
@@ -451,4 +462,255 @@ export async function exportHotelCustomersCsv(input: {
     filename: `customers-${dateSlug}.csv`,
     rowCount: mapped.length,
   };
+}
+
+export interface AddManualCustomerInput {
+  sb: any;
+  hotelId: string;
+  userId: string;
+  name?: string | null;
+  phone: string;
+  consentRecorded?: boolean;
+  consentDate?: string | null;
+  consentMethod?: string | null;
+  declarationAccepted?: boolean;
+  logAuditFn?: typeof logAudit;
+}
+
+/**
+ * Adds or updates a single customer from the owner's Customers page.
+ * Defaults to Contact Only (`whatsapp_opt_in = false`) unless both consentDate
+ * and an active consentMethod (`paper_form`, `website_form`, `verbal_in_store`)
+ * plus the restaurant-named declaration are verified. Opt-outs and tombstones
+ * always win and cannot be overwritten.
+ */
+export async function addHotelCustomerManual(
+  input: AddManualCustomerInput
+): Promise<
+  | { ok: true; customer: HotelCustomerView; action: "inserted" | "updated"; skippedOptOut: boolean }
+  | { ok: false; status: 400 | 409; error: string }
+> {
+  assertPhoneCryptoConfigured();
+
+  const normalized = normalizePhoneE164(input.phone);
+  if (!normalized) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Please enter a valid 10-digit Indian phone number or international number with +country code.",
+    };
+  }
+
+  const cleanName = typeof input.name === "string" ? input.name.trim().slice(0, 80) : "";
+  const wantsConsent = Boolean(input.consentRecorded);
+
+  let consentDate: string | null = null;
+  let consentMethod: "paper_form" | "website_form" | "verbal_in_store" | null = null;
+
+  if (wantsConsent) {
+    const dateCheck = parseConsentDate(String(input.consentDate || ""));
+    if (!dateCheck.ok) {
+      return { ok: false, status: 400, error: dateCheck.error };
+    }
+    const methodCheck = parseConsentMethod(String(input.consentMethod || ""));
+    if (!methodCheck.ok) {
+      return { ok: false, status: 400, error: methodCheck.error };
+    }
+    if (input.declarationAccepted !== true) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Please confirm the consent declaration naming your restaurant before enabling WhatsApp offers.",
+      };
+    }
+    consentDate = dateCheck.iso;
+    consentMethod = methodCheck.method;
+  }
+
+  const protectedPhone = protectPhone(normalized);
+  if (!protectedPhone) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Please enter a valid phone number.",
+    };
+  }
+  const tombstoned = await hasHotelOptOutOrErasureTombstone(
+    input.sb,
+    input.hotelId,
+    protectedPhone.phoneHash
+  );
+  if (tombstoned) {
+    return {
+      ok: false,
+      status: 409,
+      error: "This number previously unsubscribed or requested deletion and cannot be added for offers.",
+    };
+  }
+
+  const { data: existing } = await input.sb
+    .from("customers")
+    .select("*")
+    .eq("hotel_id", input.hotelId)
+    .or(`phone_hash.eq.${protectedPhone.phoneHash},phone.eq.${protectedPhone.normalizedE164}`)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  const { data: hotel } = await input.sb
+    .from("hotels")
+    .select("name")
+    .eq("id", input.hotelId)
+    .maybeSingle();
+  const declarationText = buildImportConsentDeclaration(hotel?.name || "this restaurant");
+  const nowIso = new Date().toISOString();
+
+  if (existing) {
+    const isOptedOut = Boolean(existing.whatsapp_opt_out);
+    const grantConsent = wantsConsent && !isOptedOut && !existing.whatsapp_opt_in;
+    const patch: Record<string, any> = {
+      phone: protectedPhone.normalizedE164,
+      phone_enc: protectedPhone.phoneEnc,
+      phone_hash: protectedPhone.phoneHash,
+      phone_last4: protectedPhone.phoneLast4,
+      ...(cleanName && !existing.name ? { name: cleanName } : cleanName ? { name: cleanName } : {}),
+    };
+
+    if (grantConsent && consentDate && consentMethod) {
+      patch.whatsapp_opt_in = true;
+      patch.whatsapp_opt_in_at = `${consentDate}T00:00:00+05:30`;
+      patch.whatsapp_opt_in_source = `manual:${consentMethod}`;
+      patch.import_consent_date = consentDate;
+      patch.import_consent_method = consentMethod;
+      patch.import_declaration_accepted_at = nowIso;
+      patch.import_declaration_by = input.userId;
+    }
+
+    const { data: updated, error: upErr } = await input.sb
+      .from("customers")
+      .update(patch)
+      .eq("id", existing.id)
+      .eq("hotel_id", input.hotelId)
+      .select("*")
+      .single();
+
+    if (upErr || !updated) {
+      throw new Error(upErr?.message || "Failed to update existing customer");
+    }
+
+    return {
+      ok: true,
+      customer: mapCustomerRow(updated),
+      action: "updated",
+      skippedOptOut: wantsConsent && isOptedOut,
+    };
+  }
+
+  const rowToInsert: Record<string, any> = {
+    hotel_id: input.hotelId,
+    phone: protectedPhone.normalizedE164,
+    phone_enc: protectedPhone.phoneEnc,
+    phone_hash: protectedPhone.phoneHash,
+    phone_last4: protectedPhone.phoneLast4,
+    name: cleanName || null,
+    source: "manual",
+    whatsapp_opt_in: wantsConsent,
+    whatsapp_opt_in_at: wantsConsent && consentDate ? `${consentDate}T00:00:00+05:30` : null,
+    whatsapp_opt_in_source: wantsConsent && consentMethod ? `manual:${consentMethod}` : null,
+    import_consent_date: wantsConsent ? consentDate : null,
+    import_consent_method: wantsConsent ? consentMethod : null,
+    import_declaration_accepted_at: wantsConsent ? nowIso : null,
+    import_declaration_by: wantsConsent ? input.userId : null,
+    whatsapp_opt_out: false,
+  };
+
+  const { data: inserted, error: insErr } = await input.sb
+    .from("customers")
+    .insert(rowToInsert)
+    .select("*")
+    .single();
+
+  if (insErr || !inserted) {
+    throw new Error(insErr?.message || "Failed to add customer");
+  }
+
+  if (input.logAuditFn) {
+    await input.logAuditFn({
+      hotelId: input.hotelId,
+      userId: input.userId,
+      action: "customers.manual_added",
+      entityType: "customers",
+      entityId: inserted.id,
+      details: {
+        withConsent: wantsConsent,
+        consentMethod: wantsConsent ? consentMethod : null,
+        declarationVersion: wantsConsent ? IMPORT_CONSENT_DECLARATION_VERSION : null,
+        declarationPreview: wantsConsent ? declarationText.slice(0, 60) : null,
+      },
+    });
+  } else {
+    await input.sb
+      .from("platform_audit_logs")
+      .insert([
+        {
+          hotel_id: input.hotelId,
+          user_id: input.userId,
+          action: "customers.manual_added",
+          entity_type: "customers",
+          entity_id: inserted.id,
+          details: {
+            withConsent: wantsConsent,
+            consentMethod: wantsConsent ? consentMethod : null,
+            declarationVersion: wantsConsent ? IMPORT_CONSENT_DECLARATION_VERSION : null,
+          },
+        },
+      ])
+      .catch(() => {});
+  }
+
+  return {
+    ok: true,
+    customer: mapCustomerRow(inserted),
+    action: "inserted",
+    skippedOptOut: false,
+  };
+}
+
+export async function updateHotelCustomerName(input: {
+  sb: any;
+  hotelId: string;
+  customerId: string;
+  name: string | null;
+}): Promise<
+  | { ok: true; customer: HotelCustomerView }
+  | { ok: false; status: 400 | 404; error: string }
+> {
+  assertPhoneCryptoConfigured();
+
+  const cleanName = typeof input.name === "string" ? input.name.trim().slice(0, 80) : "";
+
+  const { data: existing } = await input.sb
+    .from("customers")
+    .select("id")
+    .eq("id", input.customerId)
+    .eq("hotel_id", input.hotelId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!existing) {
+    return { ok: false, status: 404, error: "Customer not found." };
+  }
+
+  const { data: updated, error } = await input.sb
+    .from("customers")
+    .update({ name: cleanName || null })
+    .eq("id", input.customerId)
+    .eq("hotel_id", input.hotelId)
+    .select("*")
+    .single();
+
+  if (error || !updated) {
+    throw new Error(error?.message || "Failed to update customer name");
+  }
+
+  return { ok: true, customer: mapCustomerRow(updated) };
 }

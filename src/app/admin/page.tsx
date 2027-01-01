@@ -70,6 +70,7 @@ interface Hotel {
   whatsappWabaId?: string | null;
   whatsappAccessTokenSet?: boolean;
   whatsappPaused?: boolean;
+  whatsappPromotionsEnabled?: boolean;
   whatsappTemplatesStatus?: Record<string, { name: string; status: string; error?: string | null }>;
 }
 
@@ -130,7 +131,13 @@ export default function AdminPage() {
   });
   const [waAssistBusy, setWaAssistBusy] = useState(false);
   const [waAssistFeedback, setWaAssistFeedback] = useState<string | null>(null);
-  const [platformSettings, setPlatformSettings] = useState<{ whatsapp_phone_number_id?: string | null; whatsapp_api_key_set?: boolean; whatsapp_rate?: number }>({ whatsapp_phone_number_id: null, whatsapp_api_key_set: false });
+  const [platformSettings, setPlatformSettings] = useState<{
+    whatsapp_phone_number_id?: string | null;
+    whatsapp_api_key_set?: boolean;
+    whatsapp_rate?: number;
+    whatsapp_promotions_feature_enabled?: boolean;
+    whatsapp_promotions_env_locked?: boolean;
+  }>({ whatsapp_phone_number_id: null, whatsapp_api_key_set: false, whatsapp_promotions_feature_enabled: false });
   const [ownerNotifications, setOwnerNotifications] = useState<Array<{
     id: string;
     hotel_id: string | null;
@@ -146,7 +153,13 @@ export default function AdminPage() {
   }>>([]);
   const [autoSuspendEnabled, setAutoSuspendEnabled] = useState(false);
   const [showPlatformModal, setShowPlatformModal] = useState(false);
-  const [platformForm, setPlatformForm] = useState({ whatsapp_phone_number_id: "", whatsapp_access_token: "", whatsapp_rate: "0", password: "" });
+  const [platformForm, setPlatformForm] = useState({
+    whatsapp_phone_number_id: "",
+    whatsapp_access_token: "",
+    whatsapp_rate: "0",
+    whatsapp_promotions_feature_enabled: false,
+    password: "",
+  });
 
   async function loadData() {
     const [hotelsRes, statsRes, broadcastsRes, whatsappRes, platformRes, orgsRes, ownerNotifsRes] = await Promise.all([
@@ -179,6 +192,7 @@ export default function AdminPage() {
         whatsapp_phone_number_id: data?.whatsapp_phone_number_id || "",
         whatsapp_access_token: "", 
         whatsapp_rate: data?.whatsapp_rate !== undefined ? String(data.whatsapp_rate) : "0",
+        whatsapp_promotions_feature_enabled: Boolean(data?.whatsapp_promotions_feature_enabled),
         password: "" 
       });
     }
@@ -351,6 +365,7 @@ export default function AdminPage() {
         whatsapp_phone_number_id: platformForm.whatsapp_phone_number_id,
         whatsapp_access_token: "",
         whatsapp_rate: platformForm.whatsapp_rate,
+        whatsapp_promotions_feature_enabled: platformForm.whatsapp_promotions_feature_enabled,
         password: "",
       });
       loadData();
@@ -410,9 +425,9 @@ export default function AdminPage() {
         />
       </div>
 
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-3">
         <h2 className="text-xl font-semibold">All Hotels</h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={loadAuditLogs}>
             <History className="w-4 h-4 mr-2" />
             Audit Logs
@@ -424,8 +439,9 @@ export default function AdminPage() {
         </div>
       </div>
 
-      <div className="bg-white dark:bg-zinc-900 rounded-xl shadow-sm border border-gray-200 dark:border-zinc-800 overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="bg-white dark:bg-zinc-900 rounded-xl shadow-sm border border-gray-200 dark:border-zinc-800">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[900px] text-sm">
           <thead className="bg-gray-50 dark:bg-zinc-900/50 border-b border-gray-200 dark:border-zinc-800">
             <tr>
               <th className="text-left px-4 py-3 font-medium text-gray-600 dark:text-zinc-300">
@@ -546,6 +562,12 @@ export default function AdminPage() {
                           Paused
                         </Badge>
                       )}
+                      <Badge
+                        variant={hotel.whatsappPromotionsEnabled ? "active" : "secondary"}
+                        className="text-[10px] px-1.5 py-0"
+                      >
+                        Offers: {hotel.whatsappPromotionsEnabled ? "ON" : "OFF"}
+                      </Badge>
                     </div>
                     {hotel.whatsappTemplatesStatus?.bill?.status && (
                       <span className="text-[10px] text-gray-500">
@@ -602,6 +624,20 @@ export default function AdminPage() {
                     <Button
                       size="sm"
                       variant="secondary"
+                      onClick={async () => {
+                        const res = await fetch(`/api/admin/hotels/${hotel.id}/whatsapp`, {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ promotionsEnabled: !hotel.whatsappPromotionsEnabled }),
+                        });
+                        if (res.ok) loadData();
+                      }}
+                    >
+                      {hotel.whatsappPromotionsEnabled ? "Disable Offers" : "Enable Offers"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
                       onClick={() => openBilling(hotel)}
                     >
                       Billing
@@ -641,6 +677,7 @@ export default function AdminPage() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       <div className="mt-12 space-y-6">
@@ -855,17 +892,24 @@ export default function AdminPage() {
           <h2 className="text-xl font-semibold">Platform API Integrations</h2>
         </div>
         
-        <div className="bg-white dark:bg-[#16161A] p-5 rounded-xl border border-gray-200 dark:border-zinc-800 flex justify-between items-center">
-            <div>
+        <div className="bg-white dark:bg-[#16161A] p-5 rounded-xl border border-gray-200 dark:border-zinc-800 flex flex-col sm:flex-row justify-between sm:items-center gap-4">
+            <div className="min-w-0">
               <h3 className="font-medium text-lg mb-1">Platform Settings</h3>
               <p className="text-sm text-gray-500 mb-2">
-                Configure Global Meta WhatsApp Cloud API credentials and message rate.
+                Configure Global Meta WhatsApp Cloud API credentials, message rate, and platform-wide WhatsApp Offers switch.
               </p>
-              <div className="flex flex-wrap items-center gap-3 mt-3">
+              <div className="flex flex-wrap items-center gap-2 mt-3">
                 {platformSettings?.whatsapp_api_key_set && platformSettings?.whatsapp_phone_number_id ? (
                   <Badge variant="active">Meta API Configured</Badge>
                 ) : (
                   <Badge variant="suspended">API Not configured</Badge>
+                )}
+                {platformSettings?.whatsapp_promotions_env_locked ? (
+                  <Badge variant="suspended">Offers: Forced OFF by Env</Badge>
+                ) : platformSettings?.whatsapp_promotions_feature_enabled ? (
+                  <Badge variant="active">Offers Feature: Enabled</Badge>
+                ) : (
+                  <Badge variant="secondary">Offers Feature: Disabled</Badge>
                 )}
                 {platformSettings?.whatsapp_phone_number_id && (
                   <Badge variant="secondary">Phone ID: {platformSettings.whatsapp_phone_number_id}</Badge>
@@ -875,7 +919,7 @@ export default function AdminPage() {
                 )}
               </div>
             </div>
-          <Button onClick={() => setShowPlatformModal(true)}>Manage API Keys</Button>
+          <Button onClick={() => setShowPlatformModal(true)} className="shrink-0">Manage Settings</Button>
         </div>
       </div>
 
@@ -1116,6 +1160,32 @@ export default function AdminPage() {
                 This rate will be used to calculate billing cost for Platform messages.
               </p>
             </div>
+            <div className="rounded-xl border border-gray-200 dark:border-zinc-800 p-3.5 space-y-1.5">
+              <label className="flex items-start gap-2.5 text-sm font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(platformForm.whatsapp_promotions_feature_enabled)}
+                  onChange={(e) =>
+                    setPlatformForm({
+                      ...platformForm,
+                      whatsapp_promotions_feature_enabled: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 h-4 w-4 rounded text-emerald-600"
+                />
+                <span>
+                  Enable WhatsApp Offers across the platform
+                  <span className="block text-xs font-normal text-gray-500 mt-0.5">
+                    Restaurants also need Offers turned on individually (or can be toggled per hotel in the table above).
+                  </span>
+                </span>
+              </label>
+              {platformSettings?.whatsapp_promotions_env_locked && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  Note: WHATSAPP_PROMOTIONS_ENABLED=false is set in server environment variables and keeps Offers turned off until removed.
+                </p>
+              )}
+            </div>
             <hr className="border-gray-100 dark:border-zinc-800 my-4" />
           <Input 
             label="Super Admin Password" 
@@ -1124,7 +1194,7 @@ export default function AdminPage() {
             onChange={(v) => setPlatformForm({ ...platformForm, password: v })} 
             required 
           />
-          <Button type="submit" className="w-full">Save API Keys securely</Button>
+          <Button type="submit" className="w-full">Save Settings Securely</Button>
         </form>
       </Modal>
 

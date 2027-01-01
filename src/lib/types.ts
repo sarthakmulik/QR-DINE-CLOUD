@@ -604,6 +604,7 @@ export interface PlatformSettings {
   id: string;
   whatsapp_api_key: string | null;
   whatsapp_rate?: number | null;
+  whatsapp_promotions_feature_enabled?: boolean;
   updated_at: string;
 }
 
@@ -617,6 +618,8 @@ export function sanitizePlatformSettings(row: any) {
       row?.whatsapp_rate !== undefined && row?.whatsapp_rate !== null
         ? Number(row.whatsapp_rate)
         : 0,
+    whatsapp_promotions_feature_enabled: Boolean(row?.whatsapp_promotions_feature_enabled),
+    whatsapp_promotions_env_locked: process.env.WHATSAPP_PROMOTIONS_ENABLED === "false",
     updated_at: row?.updated_at ?? null,
   };
 }

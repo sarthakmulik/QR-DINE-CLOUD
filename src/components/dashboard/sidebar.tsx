@@ -28,6 +28,7 @@ import {
   Bell,
   Megaphone,
   ContactRound,
+  Lock,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useTheme } from "next-themes";
@@ -58,24 +59,72 @@ export function DashboardSidebar({
   const { serviceType } = usePlan();
   const { status: printerStatus } = usePrinter();
 
-  const links = [
-    ...(franchiseHotels.length > 1 ? [{ href: "/franchise", label: "Franchise HQ", icon: Building }] : []),
-    ...(serviceType !== "quick_service" ? [{ href: "/dashboard", label: "Tables & Orders", icon: LayoutGrid }] : []),
-    { href: "/dashboard/menu", label: "Menu", icon: UtensilsCrossed },
-    { href: "/dashboard/inventory", label: "Inventory (BOM)", icon: Package },
-    { href: "/dashboard/tables", label: serviceType === "quick_service" ? "Store QR Code" : "QR Codes", icon: QrCode },
-    { href: "/dashboard/orders", label: "Live Orders", icon: ClipboardList },
-    { href: "/dashboard/register", label: "Cash Register", icon: Receipt },
-    { href: "/dashboard/history", label: "Order History", icon: BarChart3 },
-    { href: "/dashboard/analytics", label: "Analytics", icon: TrendingUp },
-    { href: "/dashboard/staff", label: "Staff Panel", icon: Users },
-    { href: "/dashboard/customers", label: "Customers", icon: ContactRound },
-    { href: "/dashboard/coupons", label: "Coupons", icon: Ticket },
-    { href: "/dashboard/feedback", label: "Customer Reviews", icon: MessageSquare },
-    { href: "/dashboard/notifications", label: "Notifications", icon: Bell },
-    ...(promotionsFeatureEnabled ? [{ href: "/dashboard/promotions", label: "Promotions", icon: Megaphone }] : []),
-    ...(hotelId ? [{ href: `/kitchen/${hotelId}`, label: "Kitchen Screen", icon: ChefHat, target: "_blank" }] : []),
-    { href: "/dashboard/settings", label: "Settings", icon: Settings },
+  interface SidebarLink {
+    href: string;
+    label: string;
+    icon: typeof LayoutGrid;
+    target?: string;
+    locked?: boolean;
+  }
+
+  const navGroups: Array<{ title: string; items: SidebarLink[] }> = [
+    {
+      title: "Operations",
+      items: [
+        ...(franchiseHotels.length > 1
+          ? [{ href: "/franchise", label: "Franchise HQ", icon: Building }]
+          : []),
+        ...(serviceType !== "quick_service"
+          ? [{ href: "/dashboard", label: "Tables & Orders", icon: LayoutGrid }]
+          : []),
+        { href: "/dashboard/orders", label: "Live Orders", icon: ClipboardList },
+        ...(hotelId
+          ? [{ href: `/kitchen/${hotelId}`, label: "Kitchen Screen", icon: ChefHat, target: "_blank" }]
+          : []),
+        { href: "/dashboard/register", label: "Cash Register", icon: Receipt },
+      ],
+    },
+    {
+      title: "Menu & QR",
+      items: [
+        { href: "/dashboard/menu", label: "Menu", icon: UtensilsCrossed },
+        { href: "/dashboard/inventory", label: "Inventory (BOM)", icon: Package },
+        {
+          href: "/dashboard/tables",
+          label: serviceType === "quick_service" ? "Store QR Code" : "QR Codes",
+          icon: QrCode,
+        },
+      ],
+    },
+    {
+      title: "Customers & Offers",
+      items: [
+        { href: "/dashboard/customers", label: "Customers", icon: ContactRound },
+        {
+          href: "/dashboard/promotions",
+          label: "Offers",
+          icon: Megaphone,
+          locked: !promotionsFeatureEnabled,
+        },
+        { href: "/dashboard/coupons", label: "Coupons", icon: Ticket },
+        { href: "/dashboard/feedback", label: "Customer Reviews", icon: MessageSquare },
+      ],
+    },
+    {
+      title: "Insights & Team",
+      items: [
+        { href: "/dashboard/history", label: "Order History", icon: BarChart3 },
+        { href: "/dashboard/analytics", label: "Analytics", icon: TrendingUp },
+        { href: "/dashboard/staff", label: "Staff Panel", icon: Users },
+      ],
+    },
+    {
+      title: "System",
+      items: [
+        { href: "/dashboard/notifications", label: "Notifications", icon: Bell },
+        { href: "/dashboard/settings", label: "Settings", icon: Settings },
+      ],
+    },
   ];
 
   // Bottom nav shows a subset of most-used links (5 max for mobile)
@@ -140,30 +189,42 @@ export function DashboardSidebar({
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
-          {links.map((link) => {
-            const active =
-              link.href === "/dashboard"
-                ? pathname === "/dashboard"
-                : pathname.startsWith(link.href);
-            return (
-              <Link
-                key={link.href}
-                href={link.href}
-                target={link.target}
-                prefetch={true}
-                className={cn(
-                  "flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-all duration-100",
-                  active
-                    ? "bg-brand-50 text-brand-700 dark:bg-zinc-900rand-500/10 dark:text-brand-400"
-                    : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-gray-100"
-                )}
-              >
-                <link.icon className={cn("w-4 h-4 flex-shrink-0", active ? "text-brand-600 dark:text-brand-400" : "text-gray-400 dark:text-zinc-500")} />
-                {link.label}
-              </Link>
-            );
-          })}
+        <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
+          {navGroups.map((group) => (
+            <div key={group.title} className="space-y-0.5">
+              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-zinc-500">
+                {group.title}
+              </p>
+              {group.items.map((link) => {
+                const active =
+                  link.href === "/dashboard"
+                    ? pathname === "/dashboard"
+                    : pathname.startsWith(link.href);
+                return (
+                  <Link
+                    key={link.href}
+                    href={link.href}
+                    target={link.target}
+                    prefetch={true}
+                    className={cn(
+                      "flex items-center justify-between gap-2 px-3 py-2 rounded-md text-sm font-medium transition-all duration-100",
+                      active
+                        ? "bg-brand-50 text-brand-700 dark:bg-brand-500/10 dark:text-brand-400"
+                        : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-gray-100"
+                    )}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <link.icon className={cn("w-4 h-4 flex-shrink-0", active ? "text-brand-600 dark:text-brand-400" : "text-gray-400 dark:text-zinc-500")} />
+                      <span className="truncate">{link.label}</span>
+                    </span>
+                    {link.locked && (
+                      <Lock className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" aria-label="Locked" />
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Footer */}
@@ -263,30 +324,42 @@ export function DashboardSidebar({
               </button>
             </div>
 
-            <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto">
-              {links.map((link) => {
-                const active =
-                  link.href === "/dashboard"
-                    ? pathname === "/dashboard"
-                    : pathname.startsWith(link.href);
-                return (
-                  <Link
-                    key={link.href}
-                    href={link.href}
-                    target={link.target}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={cn(
-                      "flex items-center gap-2.5 px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-100",
-                      active
-                        ? "bg-brand-50 text-brand-700 dark:bg-zinc-900rand-500/10 dark:text-brand-400"
-                        : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-gray-100"
-                    )}
-                  >
-                    <link.icon className={cn("w-4 h-4 flex-shrink-0", active ? "text-brand-600 dark:text-brand-400" : "text-gray-400 dark:text-zinc-500")} />
-                    {link.label}
-                  </Link>
-                );
-              })}
+            <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
+              {navGroups.map((group) => (
+                <div key={group.title} className="space-y-0.5">
+                  <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-zinc-500">
+                    {group.title}
+                  </p>
+                  {group.items.map((link) => {
+                    const active =
+                      link.href === "/dashboard"
+                        ? pathname === "/dashboard"
+                        : pathname.startsWith(link.href);
+                    return (
+                      <Link
+                        key={link.href}
+                        href={link.href}
+                        target={link.target}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={cn(
+                          "flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-sm font-medium transition-all duration-100",
+                          active
+                            ? "bg-brand-50 text-brand-700 dark:bg-brand-500/10 dark:text-brand-400"
+                            : "text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-gray-100"
+                        )}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <link.icon className={cn("w-4 h-4 flex-shrink-0", active ? "text-brand-600 dark:text-brand-400" : "text-gray-400 dark:text-zinc-500")} />
+                          <span className="truncate">{link.label}</span>
+                        </span>
+                        {link.locked && (
+                          <Lock className="w-3.5 h-3.5 text-amber-500 flex-shrink-0" aria-label="Locked" />
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
+              ))}
             </nav>
 
             <div className="p-3 border-t border-gray-100 dark:border-zinc-800/50 space-y-0.5">

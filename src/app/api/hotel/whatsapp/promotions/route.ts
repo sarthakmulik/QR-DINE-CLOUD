@@ -16,10 +16,23 @@ export async function GET(req: NextRequest) {
     const sb = createAdminClient();
 
     const featureEnabled = await isPromotionsFeatureEnabled(sb);
+    const { data: hotel } = await sb
+      .from("hotels")
+      .select(
+        "id, name, whatsapp_promotions_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, whatsapp_templates_status"
+      )
+      .eq("id", hotelId)
+      .single();
+
     if (!featureEnabled) {
       return NextResponse.json({
         featureEnabled: false,
-        hotelPromotionsEnabled: false,
+        envDisabled: process.env.WHATSAPP_PROMOTIONS_ENABLED === "false",
+        hotelName: hotel?.name || "Restaurant",
+        hotelPromotionsEnabled: Boolean(hotel?.whatsapp_promotions_enabled),
+        providerType: hotel?.whatsapp_provider_type || "platform",
+        connectionStatus: hotel?.whatsapp_connection_status || "disconnected",
+        whatsappPaused: Boolean(hotel?.whatsapp_paused),
         campaigns: [],
       });
     }
@@ -34,14 +47,7 @@ export async function GET(req: NextRequest) {
       ? audience
       : "all_opted_in";
 
-    const [{ data: hotel }, { data: campaigns }, audienceSnapshot] = await Promise.all([
-      sb
-        .from("hotels")
-        .select(
-          "id, name, whatsapp_promotions_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_templates_status"
-        )
-        .eq("id", hotelId)
-        .single(),
+    const [{ data: campaigns }, audienceSnapshot] = await Promise.all([
       sb
         .from("whatsapp_promotions")
         .select("*")
@@ -53,10 +59,12 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       featureEnabled: true,
+      envDisabled: false,
       hotelName: hotel?.name || "Restaurant",
       hotelPromotionsEnabled: Boolean(hotel?.whatsapp_promotions_enabled),
       providerType: hotel?.whatsapp_provider_type || "platform",
       connectionStatus: hotel?.whatsapp_connection_status || "disconnected",
+      whatsappPaused: Boolean(hotel?.whatsapp_paused),
       promoTemplateStatus: hotel?.whatsapp_templates_status?.promo || null,
       withinIstWindow: isWithinIstPromoWindow(),
       audience: {

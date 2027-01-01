@@ -24,12 +24,12 @@ export const IMPORT_CONSENT_METHODS = [
 ] as const;
 export type ImportConsentMethod = (typeof IMPORT_CONSENT_METHODS)[number];
 
-export const IMPORT_CONSENT_DECLARATION_VERSION = "v1_2027_01";
+import {
+  buildImportConsentDeclaration,
+  IMPORT_CONSENT_DECLARATION_VERSION,
+} from "./consent-declaration";
 
-export function buildImportConsentDeclaration(hotelName: string): string {
-  const safeName = String(hotelName || "this restaurant").trim() || "this restaurant";
-  return `I confirm that every contact with a consent date in this import explicitly agreed to receive promotional WhatsApp offers from ${safeName}, that I hold verifiable consent records, and that this list was not purchased or collected solely from billing receipts.`;
-}
+export { buildImportConsentDeclaration, IMPORT_CONSENT_DECLARATION_VERSION };
 
 export class ImportValidationError extends Error {
   readonly status: number;
@@ -432,7 +432,7 @@ function getTodayIstIso(): string {
   return formatDateIsoUtc(istNow);
 }
 
-function parseConsentDate(raw: string): { ok: true; iso: string } | { ok: false; error: string } {
+export function parseConsentDate(raw: string): { ok: true; iso: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     return { ok: false, error: "consent_date must use YYYY-MM-DD format." };
@@ -450,7 +450,7 @@ function parseConsentDate(raw: string): { ok: true; iso: string } | { ok: false;
   return { ok: true, iso: trimmed };
 }
 
-function parseConsentMethod(
+export function parseConsentMethod(
   raw: string
 ): { ok: true; method: ImportConsentMethod } | { ok: false; error: string } {
   const norm = raw

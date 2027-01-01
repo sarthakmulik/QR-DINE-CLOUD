@@ -3,6 +3,7 @@ import { requireSuperAdmin, isAuthError, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { sanitizePlatformSettings } from "@/lib/types";
+import { logAudit } from "@/lib/audit";
 import {
   encodeMetaWhatsappConfig,
   encodeMetaWhatsappEnvelope,
@@ -19,7 +20,7 @@ const getPlatformSettings = unstable_cache(
     const sb = createAdminClient();
     const { data: settings } = await sb
       .from("platform_settings")
-      .select("id, whatsapp_api_key, whatsapp_rate, updated_at")
+      .select("id, whatsapp_api_key, whatsapp_rate, whatsapp_promotions_feature_enabled, updated_at")
       .eq("id", PLATFORM_SETTINGS_ID)
       .single();
     return sanitizePlatformSettings(settings);
@@ -53,6 +54,7 @@ export async function POST(req: Request) {
       clear_whatsapp_api_key,
       password,
       whatsapp_rate,
+      whatsapp_promotions_feature_enabled,
     } = body;
 
     if (!password) {
@@ -136,14 +138,38 @@ export async function POST(req: Request) {
       updates.whatsapp_rate = Number(whatsapp_rate);
     }
 
+    const promoSwitchChanged = typeof whatsapp_promotions_feature_enabled === "boolean";
+    if (promoSwitchChanged) {
+      updates.whatsapp_promotions_feature_enabled = whatsapp_promotions_feature_enabled;
+    }
+
     const { data: updated, error } = await sb
       .from("platform_settings")
       .update(updates)
       .eq("id", PLATFORM_SETTINGS_ID)
-      .select("id, whatsapp_api_key, whatsapp_rate, updated_at")
+      .select("id, whatsapp_api_key, whatsapp_rate, whatsapp_promotions_feature_enabled, updated_at")
       .single();
 
     if (error) throw error;
+
+    await logAudit({
+      hotelId: null,
+      userId: user.id,
+      action: promoSwitchChanged
+        ? "admin.platform_promotions_toggled"
+        : "admin.platform_settings_updated",
+      entityType: "platform_settings",
+      entityId: PLATFORM_SETTINGS_ID,
+      details: {
+        ...(promoSwitchChanged
+          ? { whatsapp_promotions_feature_enabled }
+          : {}),
+        ...(updates.whatsapp_rate !== undefined
+          ? { whatsapp_rate: updates.whatsapp_rate }
+          : {}),
+        updatedWhatsappCredentials: Boolean(updates.whatsapp_api_key !== undefined),
+      },
+    });
 
     revalidateTag("platform-settings-cache");
 

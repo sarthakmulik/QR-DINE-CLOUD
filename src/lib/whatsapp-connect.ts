@@ -39,6 +39,7 @@ export interface SanitizedHotelWhatsappState {
   hotelId: string;
   providerType: "platform" | "custom";
   billEnabled: boolean;
+  promotionsEnabled: boolean;
   paused: boolean;
   modeBAvailable: boolean;
   wabaId: string | null;
@@ -65,6 +66,7 @@ export function sanitizeHotelWhatsappState(
     hotelId: hotel.id,
     providerType: hotel.whatsapp_provider_type === "custom" ? "custom" : "platform",
     billEnabled: Boolean(hotel.whatsapp_bill_enabled),
+    promotionsEnabled: Boolean(hotel.whatsapp_promotions_enabled),
     paused: Boolean(hotel.whatsapp_paused),
     modeBAvailable,
     wabaId: hotel.whatsapp_waba_id ?? null,
@@ -916,6 +918,7 @@ export async function updateHotelWhatsappSettings(
     hotelId: string;
     providerType?: "platform" | "custom";
     billEnabled?: boolean;
+    promotionsEnabled?: boolean;
     paused?: boolean;
   }
 ) {
@@ -946,6 +949,10 @@ export async function updateHotelWhatsappSettings(
 
   if (input.billEnabled !== undefined) {
     updates.whatsapp_bill_enabled = Boolean(input.billEnabled);
+  }
+
+  if (input.promotionsEnabled !== undefined) {
+    updates.whatsapp_promotions_enabled = Boolean(input.promotionsEnabled);
   }
 
   if (input.paused !== undefined) {

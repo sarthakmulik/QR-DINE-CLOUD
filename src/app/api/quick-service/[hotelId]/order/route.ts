@@ -75,7 +75,9 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { items, paymentMethod, orderType, customerPhone, whatsappOptIn } = body;
+    const { items, paymentMethod, orderType, customerName, customerPhone, whatsappOptIn } = body;
+    const cleanCustomerName =
+      typeof customerName === "string" ? customerName.trim().slice(0, 80) : "";
     const rawPhoneStr = typeof customerPhone === "string" ? customerPhone.trim() : "";
     const normalizedCustomerPhone = normalizePhoneE164(customerPhone);
     if (rawPhoneStr.length > 0 && !normalizedCustomerPhone) {
@@ -176,23 +178,31 @@ export async function POST(
       return NextResponse.json({ error }, { status: 400 });
     }
 
-    if (normalizedCustomerPhone) {
-      const protectedPhone = tryProtectPhoneForCheckout(normalizedCustomerPhone);
+    if (normalizedCustomerPhone || cleanCustomerName) {
+      const protectedPhone = normalizedCustomerPhone
+        ? tryProtectPhoneForCheckout(normalizedCustomerPhone)
+        : null;
       await sb
         .from("table_sessions")
         .update({
-          customer_phone: normalizedCustomerPhone,
-          ...(protectedPhone.ok ? { customer_phone_hash: protectedPhone.phoneHash } : {}),
+          ...(cleanCustomerName ? { customer_name: cleanCustomerName } : {}),
+          ...(normalizedCustomerPhone ? { customer_phone: normalizedCustomerPhone } : {}),
+          ...(protectedPhone?.ok ? { customer_phone_hash: protectedPhone.phoneHash } : {}),
         })
         .eq("id", session.id)
         .eq("hotel_id", hotelId);
 
-      if (whatsappOptIn === true && hotel?.whatsapp_promotions_enabled) {
+      if (normalizedCustomerPhone && whatsappOptIn === true && hotel?.whatsapp_promotions_enabled) {
         isPromotionsFeatureEnabled(sb)
           .then((flagOn) => {
             if (flagOn) {
               return recordCustomerWhatsappOptIn(
-                { hotelId, phoneNumber: normalizedCustomerPhone, source: "quick_service" },
+                {
+                  hotelId,
+                  phoneNumber: normalizedCustomerPhone,
+                  customerName: cleanCustomerName || undefined,
+                  source: "quick_service",
+                },
                 sb
               );
             }

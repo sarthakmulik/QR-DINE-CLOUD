@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSuperAdmin, getAuthErrorStatus, isAuthError } from "@/lib/auth";
+import { logAudit } from "@/lib/audit";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { Hotel } from "@/lib/types";
 import {
@@ -112,7 +113,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireSuperAdmin();
+    const user = await requireSuperAdmin();
     const { id } = await params;
     const body = await req.json();
     const sb = createAdminClient();
@@ -121,7 +122,37 @@ export async function PATCH(
       hotelId: id,
       providerType: body.providerType,
       billEnabled: body.billEnabled,
+      promotionsEnabled:
+        typeof body.promotionsEnabled === "boolean" ? body.promotionsEnabled : undefined,
       paused: body.paused,
+    });
+
+    const isPromoOnly =
+      typeof body.promotionsEnabled === "boolean" &&
+      body.providerType === undefined &&
+      body.billEnabled === undefined &&
+      body.paused === undefined;
+
+    await logAudit({
+      hotelId: id,
+      userId: user.id,
+      action: isPromoOnly
+        ? "admin.hotel_promotions_toggled"
+        : "admin.hotel_whatsapp_updated",
+      entityType: "hotel",
+      entityId: id,
+      details: {
+        ...(typeof body.promotionsEnabled === "boolean"
+          ? { promotionsEnabled: body.promotionsEnabled }
+          : {}),
+        ...(typeof body.paused === "boolean" ? { paused: body.paused } : {}),
+        ...(typeof body.billEnabled === "boolean"
+          ? { billEnabled: body.billEnabled }
+          : {}),
+        ...(body.providerType !== undefined
+          ? { providerType: body.providerType }
+          : {}),
+      },
     });
 
     return NextResponse.json({ ok: true, whatsapp });

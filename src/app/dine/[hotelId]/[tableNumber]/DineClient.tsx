@@ -1182,6 +1182,7 @@ export default function DineClient({
       const newPhoneMandatory = Boolean(data.hotel.phoneRequired);
       const newPhoneReason = data.hotel.phoneReasonText ?? null;
       const newSessionHasPhone = Boolean(data.session?.hasCustomerPhone);
+      const newWhatsappPromotionsActive = Boolean(data.hotel.whatsappPromotionsActive);
 
       if (prev.type === "menu") {
         // Prevent layout stutters by bailing out if nothing actually changed
@@ -1195,6 +1196,7 @@ export default function DineClient({
           prev.isPhoneMandatory === newPhoneMandatory &&
           prev.phoneReasonText === newPhoneReason &&
           prev.sessionHasCustomerPhone === newSessionHasPhone &&
+          prev.whatsappPromotionsActive === newWhatsappPromotionsActive &&
           isSameCategories
         ) {
           return prev;

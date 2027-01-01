@@ -110,6 +110,7 @@ export default function QuickServiceClient({
   const [isVerifying, setIsVerifying] = useState(false);
   const [showPayment, setShowPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "UPI" | "Card" | null>(null);
+  const [qsCustomerName, setQsCustomerName] = useState("");
   const [qsCustomerPhone, setQsCustomerPhone] = useState("");
   const [qsWhatsappOptIn, setQsWhatsappOptIn] = useState(false);
   // FIX: Per-order paid state — previously a single boolean which broke with multiple orders.
@@ -529,6 +530,7 @@ export default function QuickServiceClient({
           items: cart.map(i => ({ menuItemId: i.id, name: i.name, price: i.price, quantity: i.quantity })),
           paymentMethod,
           orderType: mode === 'takeaway' ? 'takeaway' : 'direct',
+          customerName: qsCustomerName.trim() || undefined,
           customerPhone: normalizedQsPhone || undefined,
           whatsappOptIn: qsWhatsappOptIn || undefined,
         }),
@@ -1357,24 +1359,42 @@ export default function QuickServiceClient({
 
             <div className="pt-4 mt-2 space-y-3">
               {((hotel as any)?.phoneRequired || (hotel as any)?.whatsappPromotionsActive) && (
-                <div className="rounded-xl border border-gray-200 p-3 space-y-2 bg-white/70">
-                  <label htmlFor="qs-customer-phone" className="block text-xs font-bold uppercase tracking-wider text-gray-700">
-                    {(hotel as any)?.phoneRequired ? "Phone Number *" : "WhatsApp Number (Optional)"}
-                  </label>
+                <div className="rounded-xl border border-gray-200 p-3 space-y-2.5 bg-white/70">
                   {(hotel as any)?.phoneReasonText && (
                     <p className="text-xs text-gray-600 leading-snug">
                       {(hotel as any).phoneReasonText}
                     </p>
                   )}
-                  <input
-                    id="qs-customer-phone"
-                    type="tel"
-                    maxLength={20}
-                    value={qsCustomerPhone}
-                    onChange={(e) => setQsCustomerPhone(e.target.value.replace(/[^\d+\-\s()]/g, ""))}
-                    placeholder="e.g. 9876543210 or +1 555 669 4031"
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-base text-gray-900 bg-white"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label htmlFor="qs-customer-name" className="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1">
+                        Your Name (Optional)
+                      </label>
+                      <input
+                        id="qs-customer-name"
+                        type="text"
+                        maxLength={80}
+                        value={qsCustomerName}
+                        onChange={(e) => setQsCustomerName(e.target.value)}
+                        placeholder="e.g. Rahul Sharma"
+                        className="w-full min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-base text-gray-900 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="qs-customer-phone" className="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1">
+                        {(hotel as any)?.phoneRequired ? "Phone Number *" : "WhatsApp Number (Optional)"}
+                      </label>
+                      <input
+                        id="qs-customer-phone"
+                        type="tel"
+                        maxLength={20}
+                        value={qsCustomerPhone}
+                        onChange={(e) => setQsCustomerPhone(e.target.value.replace(/[^\d+\-\s()]/g, ""))}
+                        placeholder="e.g. 9876543210 or +1 555 669 4031"
+                        className="w-full min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-base text-gray-900 bg-white"
+                      />
+                    </div>
+                  </div>
                   {qsCustomerPhone.trim().length > 0 && !normalizePhoneE164(qsCustomerPhone) && (
                     <p className="text-xs font-medium text-red-600">
                       Enter a valid 10-digit Indian number or international number with +country code.
