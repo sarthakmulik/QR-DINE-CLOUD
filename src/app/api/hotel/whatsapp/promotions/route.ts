@@ -114,8 +114,9 @@ export async function POST(req: NextRequest) {
 
     const result = await createWhatsappPromotionCampaign(sb, {
       hotelId,
+      customTemplateId: body?.customTemplateId ? String(body.customTemplateId) : null,
       title: String(body?.title || ""),
-      couponCode: String(body?.couponCode || ""),
+      couponCode: body?.couponCode ? String(body.couponCode) : null,
       validUntil: String(body?.validUntil || ""),
       audience,
       scheduledFor: body?.scheduledFor ? String(body.scheduledFor) : null,

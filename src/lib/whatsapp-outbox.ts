@@ -770,6 +770,16 @@ export async function processWhatsappOutboxBatch(
     else if (outcome.status === "rescheduled") summary.rescheduled++;
   }
 
+  // Opportunistically check PENDING custom offer templates if time remains in this batch
+  if (!deps?.processJobOverride && nowFn() - startedAt < maxDurationMs - 4000) {
+    try {
+      const { syncPendingCustomOfferTemplates } = await import("./custom-offer-templates");
+      await syncPendingCustomOfferTemplates(sb, { fetchImpl: deps?.fetchImpl });
+    } catch {
+      // Non-fatal: never interrupt bill or promotion batch reporting
+    }
+  }
+
   summary.durationMs = nowFn() - startedAt;
   return summary;
 }

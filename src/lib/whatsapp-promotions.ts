@@ -9,6 +9,11 @@ import {
   WhatsappConnectError,
   fetchWabaTemplatesMap,
 } from "./whatsapp-connect";
+import {
+  fetchCustomTemplateByNameFromMeta,
+  getTodayIstDateIso,
+  type CustomOfferTemplateRow,
+} from "./custom-offer-templates";
 import { getMetaGraphApiVersion, sanitizeWhatsappError } from "./whatsapp-service";
 import {
   dispatchMetaTemplateForOutbox,
@@ -284,9 +289,10 @@ export async function createWhatsappPromotionCampaign(
   sb: any,
   input: {
     hotelId: string;
-    title: string;
-    couponCode: string;
-    validUntil: string;
+    title?: string;
+    couponCode?: string | null;
+    validUntil?: string;
+    customTemplateId?: string | null;
     audience: PromotionAudience;
     scheduledFor?: string | null;
     createdBy?: string | null;
@@ -320,14 +326,58 @@ export async function createWhatsappPromotionCampaign(
     );
   }
 
-  const validUntil = String(input.validUntil || "").trim();
+  let customTemplate: CustomOfferTemplateRow | null = null;
+  const customTemplateId = input.customTemplateId ? String(input.customTemplateId).trim() : "";
+
+  if (customTemplateId) {
+    const { data: tplRow } = await sb
+      .from("whatsapp_custom_offer_templates")
+      .select("*")
+      .eq("id", customTemplateId)
+      .eq("hotel_id", hotel.id)
+      .maybeSingle();
+
+    if (!tplRow) {
+      throw new WhatsappConnectError("Custom offer template not found.", 404);
+    }
+    if (String(tplRow.meta_waba_id) !== String(hotel.whatsapp_waba_id || "")) {
+      throw new WhatsappConnectError(
+        "Custom offer template belongs to a different WhatsApp Business Account than your connected number.",
+        400
+      );
+    }
+    if (tplRow.meta_status !== "APPROVED") {
+      throw new WhatsappConnectError(
+        `Custom offer template status is ${tplRow.meta_status}. Only APPROVED templates can be sent.`,
+        400
+      );
+    }
+    customTemplate = tplRow as CustomOfferTemplateRow;
+  }
+
+  const validUntil = customTemplate
+    ? String(customTemplate.valid_until || "").trim()
+    : String(input.validUntil || "").trim();
+
   if (!isValidIsoDateString(validUntil)) {
     throw new WhatsappConnectError("validUntil must be a valid YYYY-MM-DD date.", 400);
   }
 
-  const title = String(input.title || "").trim();
-  const couponCode = String(input.couponCode || "").trim();
-  if (!title || !couponCode) {
+  const todayIst = getTodayIstDateIso(nowDate);
+  if (validUntil < todayIst) {
+    throw new WhatsappConnectError(
+      "Cannot send an expired offer (expiry date has passed in IST).",
+      400
+    );
+  }
+
+  const title = customTemplate ? customTemplate.title : String(input.title || "").trim();
+  const discountText = customTemplate ? customTemplate.discount_text : null;
+  const couponCode = customTemplate
+    ? customTemplate.coupon_code
+    : String(input.couponCode || "").trim();
+
+  if (!title || (!customTemplate && !couponCode)) {
     throw new WhatsappConnectError("Offer title and coupon code are required.", 400);
   }
 
@@ -338,6 +388,14 @@ export async function createWhatsappPromotionCampaign(
   const scheduledWindow = clampToNextIstPromoWindow(
     requestedDate.getTime() < nowDate.getTime() ? nowDate : requestedDate
   );
+
+  const scheduledIstDate = getTodayIstDateIso(scheduledWindow);
+  if (scheduledIstDate > validUntil) {
+    throw new WhatsappConnectError(
+      "This offer expires before the next 10:00 IST delivery window. Extend the expiry date first.",
+      400
+    );
+  }
 
   const audienceSnap = await getPromotionAudienceSnapshot(
     sb,
@@ -352,7 +410,10 @@ export async function createWhatsappPromotionCampaign(
       hotel_id: hotel.id,
       hotel_name_snapshot: hotel.name,
       title,
-      coupon_code: couponCode,
+      coupon_code: couponCode || null,
+      discount_text: discountText,
+      custom_template_id: customTemplate?.id ?? null,
+      meta_template_name: customTemplate?.meta_template_name ?? QRDINE_PROMO_TEMPLATE_NAME,
       valid_until: validUntil,
       audience: input.audience,
       status: audienceSnap.eligibleCount === 0 ? "completed" : "scheduled",
@@ -414,9 +475,11 @@ export async function createWhatsappPromotionCampaign(
         payload: {
           promotionId: promo.id,
           recipientId: recRow.id,
+          customTemplateId: customTemplate?.id ?? null,
           customerName: recipient.name || "Guest",
           title,
-          couponCode,
+          discountText,
+          couponCode: couponCode || null,
           validUntil,
           unsubscribeToken: link.token,
         },
@@ -454,61 +517,54 @@ export async function createWhatsappPromotionCampaign(
 export async function processPromotionOutboxJob(
   sb: any,
   job: WhatsappOutboxRow,
-  deps?: WhatsappOutboxDeps
+  deps?: WhatsappOutboxDeps & { nowDate?: () => Date }
 ): Promise<OutboxDispatchOutcome> {
   const recipientId = String(job.payload?.recipientId || "").trim();
-  if (!job.hotel_id || !recipientId) {
-    await sb
-      .from("whatsapp_outbox")
-      .update({
-        status: "skipped",
-        locked_at: null,
-        last_error: "Missing hotel_id or recipientId on promotion job",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
-    return { status: "skipped" };
-  }
+  const customTemplateId = job.payload?.customTemplateId
+    ? String(job.payload.customTemplateId).trim()
+    : null;
+  const nowDate = deps?.nowDate ? deps.nowDate() : new Date();
+  const todayIst = getTodayIstDateIso(nowDate);
 
-  const featureOn = await isPromotionsFeatureEnabled(sb);
-  if (!featureOn) {
-    await sb
-      .from("whatsapp_outbox")
-      .update({
-        status: "skipped",
-        locked_at: null,
-        last_error: "Promotions feature flag is disabled",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
-    return { status: "skipped" };
-  }
-
-  // Atomic DB check: IST 10:00-20:00 (reschedules pending, never skips!), opt-out/opt-in, and max 2/week
-  const { data: slotRes, error: slotErr } = await sb.rpc("claim_promotion_weekly_slot", {
-    p_recipient_id: recipientId,
-  });
-
-  if (slotErr) {
-    throw new Error(slotErr.message || "Failed to claim promotion slot");
-  }
-
-  const slot = Array.isArray(slotRes) ? slotRes[0] : slotRes;
-  if (!slot?.allowed) {
-    if (slot?.skip_reason === "rescheduled_quiet_hours") {
-      // Recipient stays 'pending' and outbox next_run_at moved to next 10:00 IST
-      return { status: "rescheduled", error: "Deferred to 10:00 IST" };
+  const skipJobWithRecipientNote = async (
+    reason: string,
+    recipientStatus: "failed" | "skipped_opt_out" = "failed"
+  ): Promise<OutboxDispatchOutcome> => {
+    if (recipientId) {
+      await sb
+        .from("whatsapp_promotion_recipients")
+        .update({
+          status: recipientStatus,
+          skip_reason: reason,
+          updated_at: nowDate.toISOString(),
+        })
+        .eq("id", recipientId);
     }
     await sb
       .from("whatsapp_outbox")
       .update({
         status: "skipped",
         locked_at: null,
-        last_error: slot?.skip_reason || "Promotion ineligible",
-        updated_at: new Date().toISOString(),
+        last_error: reason,
+        updated_at: nowDate.toISOString(),
       })
       .eq("id", job.id);
-    return { status: "skipped", error: slot?.skip_reason };
+    return { status: "skipped", error: reason };
+  };
+
+  if (!job.hotel_id || !recipientId) {
+    return skipJobWithRecipientNote("Missing hotel_id or recipientId on promotion job");
+  }
+
+  const featureOn = await isPromotionsFeatureEnabled(sb);
+  if (!featureOn) {
+    return skipJobWithRecipientNote("Promotions feature flag is disabled");
+  }
+
+  // Never send an expired offer (check IST valid_until BEFORE claiming any weekly quota slot)
+  let effectiveValidUntil = String(job.payload?.validUntil || "").trim();
+  if (effectiveValidUntil && isValidIsoDateString(effectiveValidUntil) && effectiveValidUntil < todayIst) {
+    return skipJobWithRecipientNote("Offer expired (valid_until passed in IST); skipped.");
   }
 
   const { data: hotel } = await sb
@@ -527,24 +583,7 @@ export async function processPromotionOutboxJob(
     !hotel.whatsapp_phone_number_id ||
     !hotel.whatsapp_access_token_enc
   ) {
-    await sb
-      .from("whatsapp_promotion_recipients")
-      .update({
-        status: "failed",
-        skip_reason: "Hotel WhatsApp/Promotions unavailable",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", recipientId);
-    await sb
-      .from("whatsapp_outbox")
-      .update({
-        status: "skipped",
-        locked_at: null,
-        last_error: "Hotel WhatsApp or Promotions disabled/disconnected",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", job.id);
-    return { status: "skipped" };
+    return skipJobWithRecipientNote("Hotel WhatsApp/Promotions unavailable");
   }
 
   let plainToken = "";
@@ -554,51 +593,174 @@ export async function processPromotionOutboxJob(
     return { status: "failed", error: "Could not decrypt token" };
   }
 
-  let promoStatus = hotel.whatsapp_templates_status?.promo?.status;
-  let promoLang = hotel.whatsapp_templates_status?.promo?.language || "en";
+  let templateToSend = QRDINE_PROMO_TEMPLATE_NAME;
+  let templateLang = "en";
+  let bodyValuesToSend: string[] = [];
 
-  if (promoStatus !== "APPROVED") {
-    try {
-      const liveCheck = await fetchWabaTemplatesMap(
-        getMetaGraphApiVersion(),
-        hotel.whatsapp_waba_id,
-        plainToken,
-        deps?.fetchImpl ?? fetch,
-        hotel.whatsapp_templates_status
+  if (customTemplateId) {
+    // Custom template path: NEVER fall back to default template
+    const { data: customTpl } = await sb
+      .from("whatsapp_custom_offer_templates")
+      .select("*")
+      .eq("id", customTemplateId)
+      .eq("hotel_id", hotel.id)
+      .maybeSingle();
+
+    if (!customTpl) {
+      return skipJobWithRecipientNote(
+        "Custom offer template missing or deleted; skipped without fallback."
       );
-      await sb
-        .from("hotels")
-        .update({ whatsapp_templates_status: liveCheck.templatesStatus })
-        .eq("id", hotel.id);
-      promoStatus = liveCheck.templatesStatus?.promo?.status;
-      promoLang = liveCheck.templatesStatus?.promo?.language || promoLang;
-    } catch (err) {
-      const msg = sanitizeWhatsappError(err);
-      await sb
-        .from("whatsapp_promotion_recipients")
-        .update({ status: "failed", skip_reason: msg, updated_at: new Date().toISOString() })
-        .eq("id", recipientId);
-      await sb
-        .from("whatsapp_outbox")
-        .update({ status: "failed", locked_at: null, last_error: msg, updated_at: new Date().toISOString() })
-        .eq("id", job.id);
-      return { status: "failed", error: msg };
     }
+
+    if (String(customTpl.meta_waba_id || "") !== String(hotel.whatsapp_waba_id || "")) {
+      return skipJobWithRecipientNote(
+        "Custom offer template belongs to a different WABA than the hotel's current one; skipped without fallback."
+      );
+    }
+
+    const tplValidUntil = String(customTpl.valid_until || "").trim();
+    if (isValidIsoDateString(tplValidUntil)) {
+      if (!effectiveValidUntil || tplValidUntil < effectiveValidUntil) {
+        effectiveValidUntil = tplValidUntil;
+      }
+    }
+    if (effectiveValidUntil && isValidIsoDateString(effectiveValidUntil) && effectiveValidUntil < todayIst) {
+      return skipJobWithRecipientNote("Custom offer expired (valid_until passed in IST); skipped.");
+    }
+
+    let tplStatus = String(customTpl.meta_status || "PENDING").toUpperCase();
+    templateLang = String(customTpl.meta_language || "en");
+
+    if (tplStatus !== "APPROVED") {
+      try {
+        const liveLookup = await fetchCustomTemplateByNameFromMeta(
+          getMetaGraphApiVersion(),
+          String(hotel.whatsapp_waba_id),
+          plainToken,
+          String(customTpl.meta_template_name),
+          deps?.fetchImpl ?? fetch
+        );
+        const checkedIso = nowDate.toISOString();
+        if (liveLookup.found && liveLookup.status) {
+          tplStatus = liveLookup.status;
+          templateLang = liveLookup.language || templateLang;
+          await sb
+            .from("whatsapp_custom_offer_templates")
+            .update({
+              meta_template_id: liveLookup.id,
+              meta_status: liveLookup.status,
+              meta_rejection_reason: liveLookup.rejectionReason,
+              status_checked_at: checkedIso,
+              approved_at:
+                liveLookup.status === "APPROVED"
+                  ? customTpl.approved_at || checkedIso
+                  : customTpl.approved_at,
+              updated_at: checkedIso,
+            })
+            .eq("id", customTpl.id)
+            .eq("hotel_id", hotel.id);
+        }
+      } catch (err) {
+        const msg = sanitizeWhatsappError(err);
+        await sb
+          .from("whatsapp_promotion_recipients")
+          .update({ status: "failed", skip_reason: msg, updated_at: nowDate.toISOString() })
+          .eq("id", recipientId);
+        await sb
+          .from("whatsapp_outbox")
+          .update({ status: "failed", locked_at: null, last_error: msg, updated_at: nowDate.toISOString() })
+          .eq("id", job.id);
+        return { status: "failed", error: msg };
+      }
+    }
+
+    if (tplStatus !== "APPROVED") {
+      return skipJobWithRecipientNote(
+        `Custom offer template (${customTpl.meta_template_name}) is ${tplStatus} in Meta; skipped without fallback.`
+      );
+    }
+
+    templateToSend = String(customTpl.meta_template_name);
+    bodyValuesToSend = [String(job.payload?.customerName || "Guest")];
+  } else {
+    let promoStatus = hotel.whatsapp_templates_status?.promo?.status;
+    templateLang = hotel.whatsapp_templates_status?.promo?.language || "en";
+
+    if (promoStatus !== "APPROVED") {
+      try {
+        const liveCheck = await fetchWabaTemplatesMap(
+          getMetaGraphApiVersion(),
+          hotel.whatsapp_waba_id,
+          plainToken,
+          deps?.fetchImpl ?? fetch,
+          hotel.whatsapp_templates_status
+        );
+        await sb
+          .from("hotels")
+          .update({ whatsapp_templates_status: liveCheck.templatesStatus })
+          .eq("id", hotel.id);
+        promoStatus = liveCheck.templatesStatus?.promo?.status;
+        templateLang = liveCheck.templatesStatus?.promo?.language || templateLang;
+      } catch (err) {
+        const msg = sanitizeWhatsappError(err);
+        await sb
+          .from("whatsapp_promotion_recipients")
+          .update({ status: "failed", skip_reason: msg, updated_at: nowDate.toISOString() })
+          .eq("id", recipientId);
+        await sb
+          .from("whatsapp_outbox")
+          .update({ status: "failed", locked_at: null, last_error: msg, updated_at: nowDate.toISOString() })
+          .eq("id", job.id);
+        return { status: "failed", error: msg };
+      }
+    }
+
+    if (promoStatus !== "APPROVED") {
+      return skipJobWithRecipientNote(
+        `Promotional Offer template (${QRDINE_PROMO_TEMPLATE_NAME}) is ${
+          promoStatus || "MISSING"
+        } in Meta; skipped without fallback.`
+      );
+    }
+
+    const formattedDate = formatPromoDateForTemplate(String(job.payload?.validUntil || ""));
+    bodyValuesToSend = [
+      String(job.payload?.customerName || "Guest"),
+      hotel.name,
+      String(job.payload?.title || "Special Offer"),
+      String(job.payload?.couponCode || "SAVE"),
+      formattedDate,
+    ];
   }
 
-  if (promoStatus !== "APPROVED") {
-    const msg = `Promotional Offer template (${QRDINE_PROMO_TEMPLATE_NAME}) is ${
-      promoStatus || "MISSING"
-    } in Meta; skipped without fallback.`;
-    await sb
-      .from("whatsapp_promotion_recipients")
-      .update({ status: "failed", skip_reason: msg, updated_at: new Date().toISOString() })
-      .eq("id", recipientId);
-    await sb
-      .from("whatsapp_outbox")
-      .update({ status: "skipped", locked_at: null, last_error: msg, updated_at: new Date().toISOString() })
-      .eq("id", job.id);
-    return { status: "skipped", error: msg };
+  // Atomic DB check: IST 10:00-20:00 (reschedules pending, never skips unless expired!), opt-out/opt-in, and max 2/week
+  const { data: slotRes, error: slotErr } = await sb.rpc("claim_promotion_weekly_slot", {
+    p_recipient_id: recipientId,
+  });
+
+  if (slotErr) {
+    throw new Error(slotErr.message || "Failed to claim promotion slot");
+  }
+
+  const slot = Array.isArray(slotRes) ? slotRes[0] : slotRes;
+  if (!slot?.allowed) {
+    if (slot?.skip_reason === "rescheduled_quiet_hours") {
+      const nextWindowDate = slot.reschedule_at
+        ? new Date(slot.reschedule_at)
+        : clampToNextIstPromoWindow(nowDate);
+      const nextWindowIstDate = getTodayIstDateIso(nextWindowDate);
+      if (
+        effectiveValidUntil &&
+        isValidIsoDateString(effectiveValidUntil) &&
+        nextWindowIstDate > effectiveValidUntil
+      ) {
+        return skipJobWithRecipientNote(
+          "Offer expired before the next 10:00 IST delivery window; skipped."
+        );
+      }
+      return { status: "rescheduled", error: "Deferred to 10:00 IST" };
+    }
+    return skipJobWithRecipientNote(slot?.skip_reason || "Promotion ineligible");
   }
 
   let rawPhone = "";
@@ -620,14 +782,8 @@ export async function processPromotionOutboxJob(
 
   const phone = normalizePhone(rawPhone);
   if (!phone.valid) {
-    await sb
-      .from("whatsapp_outbox")
-      .update({ status: "skipped", locked_at: null, last_error: "Invalid recipient phone", updated_at: new Date().toISOString() })
-      .eq("id", job.id);
-    return { status: "skipped" };
+    return skipJobWithRecipientNote("Invalid recipient phone");
   }
-
-  const formattedDate = formatPromoDateForTemplate(String(job.payload?.validUntil || ""));
 
   return dispatchMetaTemplateForOutbox(
     sb,
@@ -637,15 +793,9 @@ export async function processPromotionOutboxJob(
       accessToken: plainToken,
       phoneNumberId: hotel.whatsapp_phone_number_id,
       metaDigits: phone.metaDigits,
-      templateName: QRDINE_PROMO_TEMPLATE_NAME,
-      languageCode: promoLang,
-      bodyValues: [
-        String(job.payload?.customerName || "Guest"),
-        hotel.name,
-        String(job.payload?.title || "Special Offer"),
-        String(job.payload?.couponCode || "SAVE"),
-        formattedDate,
-      ],
+      templateName: templateToSend,
+      languageCode: templateLang,
+      bodyValues: bodyValuesToSend,
       buttonUrlSuffix: String(job.payload?.unsubscribeToken || ""),
       messageCategory: "promotion",
       providerType: "custom",
@@ -655,7 +805,7 @@ export async function processPromotionOutboxJob(
           .update({
             status,
             ...(err ? { skip_reason: err } : {}),
-            updated_at: new Date().toISOString(),
+            updated_at: nowDate.toISOString(),
           })
           .eq("id", recipientId);
       },
