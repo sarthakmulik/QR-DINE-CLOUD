@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, isAuthError, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isPhoneCryptoConfigError } from "@/lib/phone-crypto";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import {
   ImportValidationError,
   commitCustomerImport,
@@ -12,6 +13,9 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   try {
     const { hotelId, user } = await requireHotelOwner();
+    const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "customer_import");
+
     const body = await req.json().catch(() => ({}));
     const commitToken = String(body?.commitToken || "").trim();
     const declarationAccepted = body?.declarationAccepted === true;
@@ -23,7 +27,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sb = createAdminClient();
     const { data: hotel } = await sb
       .from("hotels")
       .select("name")
@@ -41,6 +44,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(result);
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (isAuthError(err)) {
       return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
     }

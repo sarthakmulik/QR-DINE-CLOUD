@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { requireHotelAccess } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 
 export async function GET() {
   try {
@@ -11,6 +12,7 @@ export async function GET() {
     }
 
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // Check hotel status first
     const { data: hotel, error: hotelError } = await sb
@@ -45,6 +47,9 @@ export async function GET() {
       isOnShift: !!attendance
     });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message || "Unauthorized" }, { status: 401 });
   }
 }
@@ -64,13 +69,15 @@ export async function POST(req: NextRequest) {
     // Check hotel status and token
     const { data: hotel, error: hotelError } = await sb
       .from("hotels")
-      .select("status, attendance_qr_token")
+      .select("status, plan, attendance_qr_token")
       .eq("id", hotelId)
       .single();
 
     if (hotelError || !hotel) {
       return NextResponse.json({ error: "Hotel not found" }, { status: 404 });
     }
+
+    await requirePlanFeature(sb, hotelId, "staff_management", { hotel });
 
     if (hotel.status === "paused" || hotel.status === "suspended") {
       return NextResponse.json({ error: "Service Paused", code: "SERVICE_PAUSED" }, { status: 403 });
@@ -129,6 +136,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message || "Unauthorized" }, { status: 401 });
   }
 }

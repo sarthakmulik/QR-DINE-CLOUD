@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { requireHotelAccess } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import { revalidateTag } from "next/cache";
 
 export async function PATCH(
@@ -19,6 +20,7 @@ export async function PATCH(
     }
 
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // Verify request belongs to hotel
     const { data: request, error: fetchErr } = await sb
@@ -50,6 +52,9 @@ export async function PATCH(
 
     return NextResponse.json(updated);
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message || "Server error" }, { status: 500 });
   }
 }

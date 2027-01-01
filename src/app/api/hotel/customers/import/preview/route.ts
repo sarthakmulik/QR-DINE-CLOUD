@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, isAuthError, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isPhoneCryptoConfigError } from "@/lib/phone-crypto";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import {
   IMPORT_MAX_FILE_BYTES,
   ImportValidationError,
@@ -13,6 +14,8 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   try {
     const { hotelId, user } = await requireHotelOwner();
+    const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "customer_import");
 
     const contentLength = Number(req.headers.get("content-length") || "0");
     if (contentLength > IMPORT_MAX_FILE_BYTES + 256 * 1024) {
@@ -63,7 +66,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sb = createAdminClient();
     const { data: hotel } = await sb
       .from("hotels")
       .select("name")
@@ -81,6 +83,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(preview);
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (isAuthError(err)) {
       return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
     }

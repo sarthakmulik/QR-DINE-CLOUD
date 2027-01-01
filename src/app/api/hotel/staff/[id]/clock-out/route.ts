@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 
 export async function POST(
   req: NextRequest,
@@ -12,6 +13,7 @@ export async function POST(
 
     const { id: staffId } = await props.params;
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // Verify staff belongs to this hotel
     const { data: staff, error: staffError } = await sb
@@ -39,6 +41,9 @@ export async function POST(
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     console.error("Force clock out error:", err);
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: getAuthErrorStatus(err) });
   }

@@ -39,7 +39,7 @@ export const getAuthUser = cache(async function (): Promise<AuthUser | null> {
               name: staff.name,
               role: "staff",
               hotelId: staff.hotel_id,
-              hotelPlan: (staff.hotels as any)?.plan || "pro",
+              hotelPlan: (staff.hotels as any)?.plan || "basic",
             };
           }
         }
@@ -69,7 +69,7 @@ export const getAuthUser = cache(async function (): Promise<AuthUser | null> {
               name: staff.name,
               role: "staff",
               hotelId: staff.hotel_id,
-              hotelPlan: (staff.hotels as any)?.plan || "pro",
+              hotelPlan: (staff.hotels as any)?.plan || "basic",
             };
           }
         }
@@ -102,7 +102,7 @@ export const getAuthUser = cache(async function (): Promise<AuthUser | null> {
         name: profile.name,
         role: "hotel_owner",
         hotelId: impersonateHotelId,
-        hotelPlan: hotel.plan || "pro",
+        hotelPlan: hotel.plan || "basic",
         isImpersonating: true,
         originalAdminId: user.id,
       };

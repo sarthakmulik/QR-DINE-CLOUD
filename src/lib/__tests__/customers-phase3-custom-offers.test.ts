@@ -314,6 +314,7 @@ test("Mode A custom offers enforce 10/month cap, timeout check-by-name deduplica
     const hotelModeB = {
       id: "hotel-b",
       name: "Shared Hotel",
+      plan: "elite",
       whatsapp_provider_type: "platform",
       whatsapp_connection_status: "connected",
     } as Hotel;
@@ -321,6 +322,7 @@ test("Mode A custom offers enforce 10/month cap, timeout check-by-name deduplica
     const hotelModeA = {
       id: "hotel-a",
       name: "Royal Curry",
+      plan: "elite",
       whatsapp_provider_type: "custom",
       whatsapp_waba_id: "waba-100",
       whatsapp_phone_number_id: "pnid-100",

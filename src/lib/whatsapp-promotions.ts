@@ -15,6 +15,7 @@ import {
   type CustomOfferTemplateRow,
 } from "./custom-offer-templates";
 import { getMetaGraphApiVersion, sanitizeWhatsappError } from "./whatsapp-service";
+import { isPlanFeatureEnabled, requirePlanFeature } from "./plan-enforcement";
 import {
   dispatchMetaTemplateForOutbox,
   triggerWhatsappWorkerAsync,
@@ -315,6 +316,8 @@ export async function createWhatsappPromotionCampaign(
     throw new WhatsappConnectError("Restaurant not found.", 404);
   }
 
+  await requirePlanFeature(sb, input.hotelId, "whatsapp_offers", { hotel });
+
   if (!hotel.whatsapp_promotions_enabled) {
     throw new WhatsappConnectError("Turn on WhatsApp Promotions for this restaurant first.", 403);
   }
@@ -575,6 +578,7 @@ export async function processPromotionOutboxJob(
 
   if (
     !hotel ||
+    !isPlanFeatureEnabled(hotel.plan, "whatsapp_offers") ||
     !hotel.whatsapp_promotions_enabled ||
     hotel.whatsapp_paused ||
     hotel.whatsapp_provider_type !== "custom" ||
@@ -583,7 +587,23 @@ export async function processPromotionOutboxJob(
     !hotel.whatsapp_phone_number_id ||
     !hotel.whatsapp_access_token_enc
   ) {
-    return skipJobWithRecipientNote("Hotel WhatsApp/Promotions unavailable");
+    const reason =
+      hotel && !isPlanFeatureEnabled(hotel.plan, "whatsapp_offers")
+        ? "Cancelled: WhatsApp Offers requires the Elite plan"
+        : "Hotel WhatsApp/Promotions unavailable";
+    return skipJobWithRecipientNote(reason);
+  }
+
+  const campaignId = job.payload?.promotionId ? String(job.payload.promotionId) : "";
+  if (campaignId) {
+    const { data: promoRow } = await sb
+      .from("whatsapp_promotions")
+      .select("status")
+      .eq("id", campaignId)
+      .maybeSingle();
+    if (promoRow?.status === "cancelled") {
+      return skipJobWithRecipientNote("Cancelled: promotion campaign is cancelled");
+    }
   }
 
   let plainToken = "";

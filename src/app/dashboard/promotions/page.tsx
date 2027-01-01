@@ -23,6 +23,9 @@ import {
   Info,
 } from "lucide-react";
 import type { CustomOfferTemplateRow } from "@/lib/custom-offer-templates";
+import { usePlan } from "@/lib/contexts/plan-context";
+import { PlanUpgradePaywall } from "@/components/dashboard/plan-upgrade-paywall";
+import { ELITE_PLAN_BENEFITS } from "@/lib/plan-enforcement";
 import {
   CUSTOMER_NAME_TOKEN,
   OFFER_EXAMPLE_PRESETS,
@@ -65,6 +68,8 @@ const WIZARD_STEPS: Array<{ step: WizardStep; title: string }> = [
 ];
 
 export default function PromotionsPage() {
+  const { canAccess } = usePlan();
+  const hasOffersAccess = canAccess("whatsapp_offers");
   const [loading, setLoading] = useState(true);
   const [featureEnabled, setFeatureEnabled] = useState(false);
   const [envDisabled, setEnvDisabled] = useState(false);
@@ -116,6 +121,10 @@ export default function PromotionsPage() {
 
   const loadData = useCallback(
     async (selectedAudience = audience) => {
+      if (!hasOffersAccess) {
+        setLoading(false);
+        return;
+      }
       try {
         const [promoRes, customRes] = await Promise.all([
           fetch(`/api/hotel/whatsapp/promotions?audience=${encodeURIComponent(selectedAudience)}`, {
@@ -158,12 +167,23 @@ export default function PromotionsPage() {
         setLoading(false);
       }
     },
-    [audience]
+    [audience, hasOffersAccess]
   );
 
   useEffect(() => {
     loadData(audience);
   }, [audience, loadData]);
+
+  if (!hasOffersAccess) {
+    return (
+      <PlanUpgradePaywall
+        featureName="WhatsApp Offers"
+        requiredPlan="Elite"
+        description="Write promotional WhatsApp offers, preview them on a phone, submit wording for approval, and reach opted-in diners."
+        benefits={ELITE_PLAN_BENEFITS}
+      />
+    );
+  }
 
   async function handleToggle(next: boolean) {
     setBusy(true);

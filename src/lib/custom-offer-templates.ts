@@ -4,6 +4,7 @@ import { getAppUrl } from "./utils";
 import { decryptWhatsappSecret } from "./whatsapp-crypto";
 import { WhatsappConnectError } from "./whatsapp-connect";
 import { getMetaGraphApiVersion, sanitizeWhatsappError } from "./whatsapp-service";
+import { isPlanFeatureEnabled, requirePlanFeature } from "./plan-enforcement";
 
 export const CUSTOM_OFFER_MONTHLY_SUBMISSION_LIMIT = 10;
 export const CUSTOM_OFFER_FOOTER_TEXT = "Tap below to opt out of WhatsApp offers";
@@ -436,6 +437,8 @@ async function requireModeAHotelForCustomOffers(sb: any, hotelId: string): Promi
     throw new WhatsappConnectError("Restaurant not found.", 404);
   }
 
+  await requirePlanFeature(sb, hotelId, "whatsapp_offers", { hotel });
+
   if (hotel.whatsapp_provider_type !== "custom") {
     throw new WhatsappConnectError(
       "Custom offer templates are only available for restaurants using their own WhatsApp account.",
@@ -683,6 +686,7 @@ async function submitOrAdoptMetaTemplate(
 }
 
 export async function listHotelCustomOfferTemplates(sb: any, hotelId: string) {
+  await requirePlanFeature(sb, hotelId, "whatsapp_offers");
   const monthStart = getIstMonthStartUtcIso();
   const [{ data: rows, error }, { count: monthCount }] = await Promise.all([
     sb
@@ -948,13 +952,14 @@ export async function syncPendingCustomOfferTemplates(
       const { data: hotel } = await sb
         .from("hotels")
         .select(
-          "id, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, whatsapp_waba_id, whatsapp_access_token_enc"
+          "id, plan, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, whatsapp_waba_id, whatsapp_access_token_enc"
         )
         .eq("id", row.hotel_id)
         .maybeSingle();
 
       if (
         !hotel ||
+        !isPlanFeatureEnabled(hotel.plan, "whatsapp_offers") ||
         hotel.whatsapp_provider_type !== "custom" ||
         hotel.whatsapp_connection_status !== "connected" ||
         !hotel.whatsapp_waba_id ||

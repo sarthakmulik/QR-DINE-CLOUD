@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import type { TableSession, SessionItem } from "@/lib/types";
 import { generateAdvancedInsights, AIInsight } from "@/lib/ai-engine";
 
@@ -15,18 +16,7 @@ export async function GET(req: NextRequest) {
     const sb = createAdminClient();
 
     // Verify hotel plan for elite analytics access
-    const { data: hotel } = await sb
-      .from("hotels")
-      .select("plan")
-      .eq("id", hotelId)
-      .single();
-
-    if (!hotel || hotel.plan.toLowerCase() !== "elite") {
-      return NextResponse.json(
-        { error: "Advanced Analytics is only available on the Elite plan." },
-        { status: 403 }
-      );
-    }
+    await requirePlanFeature(sb, hotelId, "advanced_analytics");
 
     let query = sb
       .from("table_sessions")
@@ -282,6 +272,12 @@ export async function GET(req: NextRequest) {
       insights,
     });
   } catch (err) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json(
+        { error: err.message, requiredPlan: err.requiredPlan },
+        { status: err.status }
+      );
+    }
     if (isAuthError(err)) {
       return NextResponse.json({ error: (err as Error).message }, { status: getAuthErrorStatus(err) });
     }

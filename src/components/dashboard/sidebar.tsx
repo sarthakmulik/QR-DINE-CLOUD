@@ -56,7 +56,8 @@ export function DashboardSidebar({
     setMounted(true);
   }, []);
 
-  const { serviceType } = usePlan();
+  const { serviceType, canAccess } = usePlan();
+  const hasOffersPlan = canAccess("whatsapp_offers");
   const { status: printerStatus } = usePrinter();
 
   interface SidebarLink {
@@ -104,7 +105,7 @@ export function DashboardSidebar({
           href: "/dashboard/promotions",
           label: "Offers",
           icon: Megaphone,
-          locked: !promotionsFeatureEnabled,
+          locked: !hasOffersPlan || !promotionsFeatureEnabled,
         },
         { href: "/dashboard/coupons", label: "Coupons", icon: Ticket },
         { href: "/dashboard/feedback", label: "Customer Reviews", icon: MessageSquare },

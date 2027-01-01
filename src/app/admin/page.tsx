@@ -563,10 +563,18 @@ export default function AdminPage() {
                         </Badge>
                       )}
                       <Badge
-                        variant={hotel.whatsappPromotionsEnabled ? "active" : "secondary"}
+                        variant={
+                          hotel.plan?.toLowerCase() !== "elite"
+                            ? "secondary"
+                            : hotel.whatsappPromotionsEnabled
+                              ? "active"
+                              : "secondary"
+                        }
                         className="text-[10px] px-1.5 py-0"
                       >
-                        Offers: {hotel.whatsappPromotionsEnabled ? "ON" : "OFF"}
+                        {hotel.plan?.toLowerCase() !== "elite"
+                          ? "Offers: Elite only"
+                          : `Offers: ${hotel.whatsappPromotionsEnabled ? "ON" : "OFF"}`}
                       </Badge>
                     </div>
                     {hotel.whatsappTemplatesStatus?.bill?.status && (
@@ -624,16 +632,31 @@ export default function AdminPage() {
                     <Button
                       size="sm"
                       variant="secondary"
+                      disabled={hotel.plan?.toLowerCase() !== "elite"}
+                      title={
+                        hotel.plan?.toLowerCase() !== "elite"
+                          ? "WhatsApp Offers per-hotel switch works only on the Elite plan."
+                          : undefined
+                      }
                       onClick={async () => {
                         const res = await fetch(`/api/admin/hotels/${hotel.id}/whatsapp`, {
                           method: "PATCH",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({ promotionsEnabled: !hotel.whatsappPromotionsEnabled }),
                         });
-                        if (res.ok) loadData();
+                        if (res.ok) {
+                          loadData();
+                        } else {
+                          const err = await res.json().catch(() => ({}));
+                          alert(err?.error || "Could not update Offers switch.");
+                        }
                       }}
                     >
-                      {hotel.whatsappPromotionsEnabled ? "Disable Offers" : "Enable Offers"}
+                      {hotel.plan?.toLowerCase() !== "elite"
+                        ? "Offers (Elite only)"
+                        : hotel.whatsappPromotionsEnabled
+                          ? "Disable Offers"
+                          : "Enable Offers"}
                     </Button>
                     <Button
                       size="sm"

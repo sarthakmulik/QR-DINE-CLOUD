@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireHotelOwner, getAuthErrorStatus } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { logAudit } from "@/lib/audit";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 
 export async function PATCH(
   req: NextRequest,
@@ -20,6 +21,7 @@ export async function PATCH(
     }
 
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // 1. If email or password is changed, update them in Supabase Auth
     const authUpdates: Record<string, any> = {};
@@ -88,6 +90,9 @@ export async function PATCH(
 
     return NextResponse.json(staff);
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message || "Server error" }, { status: getAuthErrorStatus(err) });
   }
 }
@@ -101,6 +106,7 @@ export async function DELETE(
     const { id } = await props.params;
 
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // 1. Delete from staff table
     const { error: staffError } = await sb
@@ -134,6 +140,9 @@ export async function DELETE(
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message || "Server error" }, { status: getAuthErrorStatus(err) });
   }
 }

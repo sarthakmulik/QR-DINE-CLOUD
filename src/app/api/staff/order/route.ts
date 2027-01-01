@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireHotelAccess } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import { recalculateSessionTotals } from "@/lib/session-service";
 import { revalidateTag } from "next/cache";
 
@@ -15,6 +16,7 @@ export async function POST(req: NextRequest) {
     }
 
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // Verify session belongs to this hotel and is open
     const { data: session, error: sessionErr } = await sb
@@ -75,6 +77,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     console.error("Error adding items to order via staff:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

@@ -184,6 +184,7 @@ test("Phase 4: IST quiet hours (10:00-20:00 IST), weekly cap <= 2, random unsubs
     const hotel = {
       id: "h-p4",
       name: "Spice Garden",
+      plan: "elite",
       whatsapp_provider_type: "custom",
       whatsapp_waba_id: "888000111",
       whatsapp_phone_number_id: "555000222",

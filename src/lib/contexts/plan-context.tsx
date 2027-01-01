@@ -1,8 +1,15 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
+import {
+  getPlanLimitValue,
+  isPlanFeatureEnabled,
+  normalizeHotelPlan,
+  type PlanFeature,
+  type PlanTier,
+} from "@/lib/plan-enforcement";
 
-export type PlanType = "basic" | "pro" | "elite";
+export type PlanType = PlanTier;
 
 interface PlanContextType {
   currentPlan: PlanType;
@@ -28,9 +35,10 @@ export function PlanProvider({
   initialPlan?: string;
   initialServiceType?: string;
 }) {
-  const [plan, setPlan] = useState<PlanType>(
-    (initialPlan?.toLowerCase() as PlanType) || "basic"
-  );
+  const [plan, setPlan] = useState<PlanType>(() => {
+    const n = normalizeHotelPlan(initialPlan);
+    return n === "unknown" ? "basic" : n;
+  });
   const [serviceType, setServiceType] = useState<string>(
     initialServiceType || "dine_in"
   );
@@ -57,7 +65,8 @@ export function PlanProvider({
       if (res.ok) {
         const data = await res.json();
         if (data && data.plan) {
-          setPlan(data.plan.toLowerCase() as PlanType);
+          const n = normalizeHotelPlan(data.plan);
+          setPlan(n === "unknown" ? "basic" : n);
         }
         if (data && data.serviceType) {
           setServiceType(data.serviceType);
@@ -95,40 +104,30 @@ export function PlanProvider({
   }, [hotelId, fetchLatestPlan]);
 
   const canAccess = (feature: string): boolean => {
-    const p = plan.toLowerCase();
     switch (feature) {
       case "kds_access":
       case "staff_management":
       case "discount_coupons":
       case "customer_feedback":
       case "csv_export":
-        return p === "pro" || p === "elite";
+      case "welcome_animation":
       case "advanced_analytics":
-        return p === "elite";
+      case "elite_whitelabel":
+      case "whatsapp_offers":
+      case "customer_import":
+        return isPlanFeatureEnabled(plan, feature as PlanFeature);
       default:
         return false;
     }
   };
 
   const planLimit = (limit: string): number | "unlimited" => {
-    const p = plan.toLowerCase();
     switch (limit) {
       case "max_tables":
-        if (p === "basic") return 5;
-        if (p === "pro") return 20;
-        return "unlimited";
       case "max_menu_items":
-        if (p === "basic") return 20;
-        if (p === "pro") return 50;
-        return "unlimited";
       case "max_staff":
-        if (p === "basic") return 0;
-        if (p === "pro") return 5;
-        return "unlimited";
       case "csv_export_limit":
-        if (p === "basic") return 0;
-        if (p === "pro") return 30;
-        return "unlimited";
+        return getPlanLimitValue(plan, limit);
       default:
         return 0;
     }

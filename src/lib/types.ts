@@ -1,4 +1,5 @@
 import { parseStoredMetaWhatsappConfig } from "./whatsapp-crypto";
+import { isPlanFeatureEnabled } from "./plan-enforcement";
 
 export type UserRole = "superadmin" | "hotel_owner" | "staff";
 export type HotelPlan = "basic" | "pro" | "elite";
@@ -434,6 +435,7 @@ export function mapPublicHotel(
     phoneReasonText,
     whatsappPromotionsActive: Boolean(
       opts?.promotionsFeatureEnabled &&
+        isPlanFeatureEnabled(h.plan, "whatsapp_offers") &&
         h.whatsapp_promotions_enabled &&
         h.whatsapp_connection_status === "connected"
     ),

@@ -13,6 +13,7 @@ import { attachQuickServiceOrderCookie } from "@/lib/order-cookie";
 import { normalizePhoneE164 } from "@/lib/phone";
 import { tryProtectPhoneForCheckout } from "@/lib/phone-crypto";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
+import { isPlanFeatureEnabled } from "@/lib/plan-enforcement";
 
 // ─── Simple in-process rate limiter for order creation ───────────────────────
 // Keyed by "ip:hotelId" → { count, windowStart }
@@ -192,7 +193,12 @@ export async function POST(
         .eq("id", session.id)
         .eq("hotel_id", hotelId);
 
-      if (normalizedCustomerPhone && whatsappOptIn === true && hotel?.whatsapp_promotions_enabled) {
+      if (
+        normalizedCustomerPhone &&
+        whatsappOptIn === true &&
+        hotel?.whatsapp_promotions_enabled &&
+        isPlanFeatureEnabled(hotel?.plan, "whatsapp_offers")
+      ) {
         isPromotionsFeatureEnabled(sb)
           .then((flagOn) => {
             if (flagOn) {

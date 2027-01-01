@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireHotelAccess } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import { revalidateTag } from "next/cache";
 
 export async function PATCH(
@@ -12,6 +13,7 @@ export async function PATCH(
     const { itemId } = await props.params;
 
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "staff_management");
 
     // Verify item belongs to a session in this hotel
     const { data: item, error: selectError } = await sb
@@ -50,6 +52,9 @@ export async function PATCH(
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     console.error("Error marking item served:", err);
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }

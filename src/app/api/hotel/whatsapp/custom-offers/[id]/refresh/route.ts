@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, isAuthError, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { WhatsappConnectError } from "@/lib/whatsapp-connect";
+import { isPlanFeatureError } from "@/lib/plan-enforcement";
 import { refreshCustomOfferTemplateStatus } from "@/lib/custom-offer-templates";
 
 export async function POST(
@@ -26,6 +27,9 @@ export async function POST(
 
     return NextResponse.json({ ok: true, template });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (err instanceof WhatsappConnectError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }

@@ -4,6 +4,12 @@ import { requireHotelOwner, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { mapHotel } from "@/lib/types";
 import { clearKitchenLockoutForHotel } from "@/lib/rate-limit";
+import {
+  isPlanFeatureEnabled,
+  isPlanFeatureError,
+  normalizeHotelPlan,
+  requirePlanFeature,
+} from "@/lib/plan-enforcement";
 import type { Hotel } from "@/lib/types";
 
 export async function GET() {
@@ -38,7 +44,7 @@ export async function PATCH(req: NextRequest) {
     // Fetch current hotel details first
     const { data: currentHotel, error: getError } = await sb
       .from("hotels")
-      .select("status, plan, kitchen_pin")
+      .select("status, plan, kitchen_pin, customizations")
       .eq("id", hotelId)
       .single<Hotel>();
 
@@ -180,22 +186,42 @@ export async function PATCH(req: NextRequest) {
     // Custom hotel WhatsApp accounts are hidden/disabled while platform uses a single Meta App + META_APP_SECRET.
 
     if (body.customizations !== undefined) {
-      const plan = (currentHotel?.plan || "basic").toLowerCase();
+      const plan = normalizeHotelPlan(currentHotel?.plan);
       let layout = body.customizations?.layout || "default";
-      if (plan === "basic") {
+      if (plan === "basic" || plan === "unknown") {
         layout = "default";
       } else if (plan === "pro") {
         if (layout !== "default" && layout !== "compact" && layout !== "masonry") {
           layout = "default";
         }
       }
-      updates.customizations = {
-        ...body.customizations,
-        layout,
-      };
+
+      if (isPlanFeatureEnabled(plan, "elite_whitelabel")) {
+        updates.customizations = {
+          ...body.customizations,
+          layout,
+        };
+      } else {
+        // Non-Elite hotels cannot write new Elite whitelabel branding (keep saved values untouched on downgrade)
+        const existingCust = (currentHotel?.customizations || {}) as Record<string, any>;
+        updates.customizations = {
+          ...body.customizations,
+          layout,
+          theme: existingCust.theme ?? "default",
+          primaryColor: existingCust.primaryColor,
+          secondaryColor: existingCust.secondaryColor,
+          textColor: existingCust.textColor,
+          fontFamily: existingCust.fontFamily,
+          announcementText: existingCust.announcementText,
+          welcomeMessage: existingCust.welcomeMessage,
+        };
+      }
     }
 
     if (body.welcomeAnimationEnabled !== undefined) {
+      if (Boolean(body.welcomeAnimationEnabled)) {
+        await requirePlanFeature(sb, hotelId, "welcome_animation", { hotel: currentHotel });
+      }
       updates.welcome_animation_enabled = Boolean(body.welcomeAnimationEnabled);
     }
 
@@ -204,6 +230,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (body.welcomeAnimationPreset !== undefined) {
+      await requirePlanFeature(sb, hotelId, "welcome_animation", { hotel: currentHotel });
       const preset = String(body.welcomeAnimationPreset);
       if (['elegant', 'vibrant', 'minimal'].includes(preset)) {
         updates.welcome_animation_preset = preset;
@@ -259,6 +286,12 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json(mapHotel(hotel));
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json(
+        { error: err.message, requiredPlan: err.requiredPlan },
+        { status: err.status }
+      );
+    }
     if (isAuthError(err)) {
       return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
     }

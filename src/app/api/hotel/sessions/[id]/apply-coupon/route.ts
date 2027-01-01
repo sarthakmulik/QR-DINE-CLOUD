@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import { recalculateSessionTotals } from "@/lib/session-service";
 
 export async function POST(
@@ -42,6 +43,7 @@ export async function POST(
     let couponCode = null;
 
     if (code) {
+      await requirePlanFeature(sb, hotelId, "discount_coupons");
       const { data: coupon, error: couponErr } = await sb
         .from("coupons")
         .select("*")
@@ -80,6 +82,12 @@ export async function POST(
     const updated = await recalculateSessionTotals(id);
     return NextResponse.json(updated);
   } catch (e) {
+    if (isPlanFeatureError(e)) {
+      return NextResponse.json(
+        { error: e.message, requiredPlan: e.requiredPlan },
+        { status: e.status }
+      );
+    }
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Failed to apply coupon" },
       { status: getAuthErrorStatus(e, 500) }

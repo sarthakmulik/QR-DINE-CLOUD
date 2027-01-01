@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, isAuthError, requireHotelOwner } from "@/lib/auth";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import {
   generateImportTemplateCsv,
   generateImportTemplateXlsx,
@@ -9,7 +11,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    await requireHotelOwner();
+    const { hotelId } = await requireHotelOwner();
+    const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "customer_import");
     const format = (new URL(req.url).searchParams.get("format") || "xlsx").toLowerCase();
 
     if (format === "csv") {
@@ -35,6 +39,9 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (isAuthError(err)) {
       return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
     }

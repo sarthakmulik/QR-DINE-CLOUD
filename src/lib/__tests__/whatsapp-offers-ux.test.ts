@@ -113,7 +113,7 @@ test("Sidebar always shows grouped Offers item and wizard removes jargon + omits
   );
   assert.equal(sidebarSrc.includes("navGroups"), true);
   assert.equal(sidebarSrc.includes('label: "Offers"'), true);
-  assert.equal(sidebarSrc.includes('locked: !promotionsFeatureEnabled'), true);
+  assert.equal(sidebarSrc.includes("locked: !hasOffersPlan || !promotionsFeatureEnabled"), true);
 
   // Confirm jargon-free prompt wizard helpers and no {{1}} shown to owners
   assert.equal(OFFER_EXAMPLE_PRESETS.length, 3);
@@ -341,7 +341,7 @@ test("Dine-in GET full load and sessionOnly refresh (including checkout) return 
       id: "hotel-dine-1",
       name: "Royal Tadka",
       logo: null,
-      plan: "pro",
+      plan: "elite",
       status: "active",
       service_type: "dine_in",
       tax_rate: 5,

@@ -19,8 +19,12 @@ import {
   UserPlus,
   Pencil,
   Megaphone,
+  Lock,
 } from "lucide-react";
 import { CustomerImportModal } from "@/components/customers/customer-import-modal";
+import { PlanUpgradePaywall } from "@/components/dashboard/plan-upgrade-paywall";
+import { usePlan } from "@/lib/contexts/plan-context";
+import { ELITE_PLAN_BENEFITS } from "@/lib/plan-enforcement";
 import { buildImportConsentDeclaration } from "@/lib/consent-declaration";
 import { formatINR } from "@/lib/utils";
 import type {
@@ -39,6 +43,9 @@ const FILTER_OPTIONS: Array<{ value: CustomerListFilter; label: string }> = [
 ];
 
 export default function CustomersPage() {
+  const { canAccess } = usePlan();
+  const hasImportAccess = canAccess("customer_import");
+  const hasOffersAccess = canAccess("whatsapp_offers");
   const [customers, setCustomers] = useState<HotelCustomerView[]>([]);
   const [summary, setSummary] = useState<HotelCustomersSummary>({
     total: 0,
@@ -62,6 +69,7 @@ export default function CustomersPage() {
   const [confirmDelete, setConfirmDelete] = useState<HotelCustomerView | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [importUpgradeOpen, setImportUpgradeOpen] = useState(false);
   const [hotelName, setHotelName] = useState("this restaurant");
 
   // Add customer modal state (Contact only by default; every opt-in box starts unticked)
@@ -291,8 +299,8 @@ export default function CustomersPage() {
             href="/dashboard/promotions"
             className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
           >
-            <Megaphone className="w-4 h-4" />
-            Create Offer
+            {hasOffersAccess ? <Megaphone className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+            Create Offer{!hasOffersAccess ? " (Elite)" : ""}
           </Link>
 
           <button
@@ -306,11 +314,18 @@ export default function CustomersPage() {
 
           <button
             type="button"
-            onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-brand-200 dark:border-brand-800 bg-brand-50 dark:bg-brand-950/40 text-xs font-semibold text-brand-700 dark:text-brand-300 hover:bg-brand-100"
+            onClick={() => {
+              if (!hasImportAccess) setImportUpgradeOpen(true);
+              else setImportOpen(true);
+            }}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold ${
+              hasImportAccess
+                ? "border-brand-200 dark:border-brand-800 bg-brand-50 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 hover:bg-brand-100"
+                : "border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100"
+            }`}
           >
-            <Upload className="w-4 h-4" />
-            Import Excel / CSV
+            {hasImportAccess ? <Upload className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+            Import Excel / CSV{!hasImportAccess ? " (Elite)" : ""}
           </button>
 
           <button
@@ -618,13 +633,36 @@ export default function CustomersPage() {
       )}
 
       <CustomerImportModal
-        open={importOpen}
+        open={importOpen && hasImportAccess}
         onClose={() => setImportOpen(false)}
         onCompleted={async (msg) => {
           setNotice(msg);
           await loadCustomers();
         }}
       />
+
+      {importUpgradeOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => setImportUpgradeOpen(false)}
+        >
+          <div className="max-w-2xl w-full relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setImportUpgradeOpen(false)}
+              className="absolute right-4 top-4 z-10 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-semibold hover:bg-slate-700"
+            >
+              Close
+            </button>
+            <PlanUpgradePaywall
+              featureName="Customer Excel / CSV Import"
+              requiredPlan="Elite"
+              description="Upload up to 5,000 customer rows at once with automatic phone validation, duplicate detection, and verifiable consent records."
+              benefits={ELITE_PLAN_BENEFITS}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Add Customer Modal (defaults strictly to Contact Only unless consent & declaration are recorded) */}
       {addOpen && (

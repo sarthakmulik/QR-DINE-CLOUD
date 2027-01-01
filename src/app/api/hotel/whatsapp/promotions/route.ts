@@ -9,11 +9,13 @@ import {
   type PromotionAudience,
 } from "@/lib/whatsapp-promotions";
 import { WhatsappConnectError } from "@/lib/whatsapp-connect";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 
 export async function GET(req: NextRequest) {
   try {
     const { hotelId } = await requireHotelOwner();
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "whatsapp_offers");
 
     const featureEnabled = await isPromotionsFeatureEnabled(sb);
     const { data: hotel } = await sb
@@ -77,6 +79,9 @@ export async function GET(req: NextRequest) {
       campaigns: campaigns || [],
     });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (isAuthError(err)) {
       return NextResponse.json({ error: err.message }, { status: getAuthErrorStatus(err) });
     }
@@ -88,6 +93,7 @@ export async function POST(req: NextRequest) {
   try {
     const { hotelId, user } = await requireHotelOwner();
     const sb = createAdminClient();
+    await requirePlanFeature(sb, hotelId, "whatsapp_offers");
     const featureEnabled = await isPromotionsFeatureEnabled(sb);
 
     if (!featureEnabled) {
@@ -133,6 +139,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, ...result });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (err instanceof WhatsappConnectError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }

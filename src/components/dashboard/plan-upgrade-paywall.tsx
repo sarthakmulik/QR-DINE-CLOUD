@@ -3,6 +3,8 @@
 import React from "react";
 import { ShieldAlert, Zap, Check } from "lucide-react";
 
+import { ELITE_PLAN_BENEFITS } from "@/lib/plan-enforcement";
+
 interface PlanUpgradePaywallProps {
   featureName: string;
   requiredPlan: "Pro" | "Elite";
@@ -19,19 +21,13 @@ export function PlanUpgradePaywall({
   const defaultBenefits = {
     Pro: [
       "Real-time Kitchen Display System (KDS)",
-      "Manage up to 3 staff members",
+      "Manage up to 5 staff members",
       "Dynamic discount coupons",
       "Collect customer feedback and ratings",
-      "Support for up to 15 tables",
+      "Support for up to 20 tables",
       "Up to 50 menu items",
     ],
-    Elite: [
-      "Unlimited tables & menu items",
-      "Unlimited staff accounts",
-      "Advanced hourly analytics & sales reports",
-      "Priority customer support & customizations",
-      "Complete customer feedback analysis",
-    ],
+    Elite: ELITE_PLAN_BENEFITS,
   };
 
   const activeBenefits = benefits.length > 0 ? benefits : defaultBenefits[requiredPlan];

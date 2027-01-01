@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSuperAdmin, getAuthErrorStatus, isAuthError } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
 import type { Hotel } from "@/lib/types";
 import {
   connectHotelWhatsappModeA,
@@ -95,6 +96,9 @@ export async function POST(
 
     return NextResponse.json(result);
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (err instanceof WhatsappConnectError) {
       return NextResponse.json(
         { ok: false, error: err.message, requiresPin: Boolean(err.requiresPin) },
@@ -117,6 +121,10 @@ export async function PATCH(
     const { id } = await params;
     const body = await req.json();
     const sb = createAdminClient();
+
+    if (body.promotionsEnabled === true) {
+      await requirePlanFeature(sb, id, "whatsapp_offers");
+    }
 
     const whatsapp = await updateHotelWhatsappSettings(sb, {
       hotelId: id,
@@ -157,6 +165,9 @@ export async function PATCH(
 
     return NextResponse.json({ ok: true, whatsapp });
   } catch (err: any) {
+    if (isPlanFeatureError(err)) {
+      return NextResponse.json({ error: err.message, requiredPlan: err.requiredPlan }, { status: err.status });
+    }
     if (err instanceof WhatsappConnectError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }

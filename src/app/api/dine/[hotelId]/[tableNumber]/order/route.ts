@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getOrCreateOpenSession, addItemToSession, recalculateSessionTotals, recordCustomerWhatsappOptIn } from "@/lib/session-service";
 import { normalizePhoneE164 } from "@/lib/phone";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
+import { isPlanFeatureEnabled } from "@/lib/plan-enforcement";
 import type { Hotel, MenuItem, SessionItem, TableSession } from "@/lib/types";
 import { getCustomerPhoneRequirement, mapPublicHotel, sanitizePublicTableSession } from "@/lib/types";
 import { verifyTableSignature } from "@/lib/crypto";
@@ -174,7 +175,12 @@ export async function POST(
     // Get or create session (normalized E.164 phone)
     const sessionResult = await getOrCreateOpenSession(hotelId, tableNumber, expectedSessionId, customerName, normalizedCustomerPhone);
 
-    if (whatsappOptIn === true && normalizedCustomerPhone && hotel.whatsapp_promotions_enabled) {
+    if (
+      whatsappOptIn === true &&
+      normalizedCustomerPhone &&
+      hotel.whatsapp_promotions_enabled &&
+      isPlanFeatureEnabled(hotel.plan, "whatsapp_offers")
+    ) {
       isPromotionsFeatureEnabled(sb)
         .then((flagOn) => {
           if (flagOn) {
