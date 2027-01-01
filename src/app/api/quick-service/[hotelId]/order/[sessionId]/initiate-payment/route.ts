@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyQuickServiceOrderCookie } from "@/lib/order-cookie";
 import { initiateGatewayPayment } from "@/lib/payment-verification";
+import { enforceRateLimitsFailOpen, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(
   req: NextRequest,
@@ -10,6 +11,24 @@ export async function POST(
   try {
     const { hotelId, sessionId } = await params;
     const sb = createAdminClient();
+
+    const ip = getClientIp(req);
+    const rate = await enforceRateLimitsFailOpen(
+      [
+        { key: `payinit:session:${sessionId}`, maxAttempts: 10, windowMs: 60_000 },
+        { key: `payinit:ip:${hotelId}:${ip}`, maxAttempts: 80, windowMs: 60_000 },
+      ],
+      sb
+    );
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          error: "Too many payment attempts. Please wait a moment and try again.",
+          retryAfter: rate.retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
+      );
+    }
 
     const { data: session, error: sessionErr } = await sb
       .from("table_sessions")

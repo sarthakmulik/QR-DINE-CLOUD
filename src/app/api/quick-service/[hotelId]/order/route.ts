@@ -1,53 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import {
-  getOrCreateQuickServiceSession,
-  confirmQuickServiceOrder,
-  recalculateSessionTotals,
-  recordCustomerWhatsappOptIn,
-} from "@/lib/session-service";
+import { recordCustomerWhatsappOptIn } from "@/lib/session-service";
 import { revalidateTag } from "next/cache";
 import { getCustomerPhoneRequirement, mapPublicQuickServiceSession } from "@/lib/types";
-import type { Hotel } from "@/lib/types";
+import type { Hotel, TableSession } from "@/lib/types";
 import { attachQuickServiceOrderCookie } from "@/lib/order-cookie";
 import { normalizePhoneE164 } from "@/lib/phone";
 import { tryProtectPhoneForCheckout } from "@/lib/phone-crypto";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 import { isPlanFeatureEnabled } from "@/lib/plan-enforcement";
-
-// ─── Simple in-process rate limiter for order creation ───────────────────────
-// Keyed by "ip:hotelId" → { count, windowStart }
-const orderRateMap = new Map<string, { count: number; windowStart: number }>();
-const ORDER_RATE_LIMIT = 10;        // max orders per window
-const ORDER_RATE_WINDOW = 60_000;   // 1 minute window
-
-function isOrderRateLimited(ip: string, hotelId: string): boolean {
-  const key = `${ip}:${hotelId}`;
-  const now = Date.now();
-  const entry = orderRateMap.get(key);
-
-  if (!entry || now - entry.windowStart > ORDER_RATE_WINDOW) {
-    orderRateMap.set(key, { count: 1, windowStart: now });
-    return false;
-  }
-
-  entry.count += 1;
-  if (entry.count > ORDER_RATE_LIMIT) return true;
-  return false;
-}
-
-// Clean stale entries every 5 minutes
-if (typeof setInterval !== "undefined") {
-  setInterval(() => {
-    const now = Date.now();
-    for (const [key, data] of orderRateMap.entries()) {
-      if (now - data.windowStart > ORDER_RATE_WINDOW * 2) {
-        orderRateMap.delete(key);
-      }
-    }
-  }, 5 * 60_000);
-}
-// ─────────────────────────────────────────────────────────────────────────────
+import { enforceRateLimitsFailOpen, getClientIp } from "@/lib/rate-limit";
+import {
+  computeQuickServiceOrderRequestHash,
+  normalizeOrderIdempotencyKey,
+} from "@/lib/order-idempotency";
 
 export async function POST(
   req: NextRequest,
@@ -55,20 +21,26 @@ export async function POST(
 ) {
   try {
     const { hotelId } = await params;
+    const sb = createAdminClient();
+    const ip = getClientIp(req);
 
-    // ── Rate Limit ────────────────────────────────────────────────────────────
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
-      req.headers.get("x-real-ip") ||
-      "unknown";
-
-    if (isOrderRateLimited(ip, hotelId)) {
+    // DB-backed rate limit (shared restaurant Wi-Fi NAT friendly; fails open on DB check error)
+    const rate = await enforceRateLimitsFailOpen(
+      [
+        { key: `order:qs:ip:${hotelId}:${ip}`, maxAttempts: 80, windowMs: 60_000 },
+        { key: `order:qs:hotel:${hotelId}`, maxAttempts: 200, windowMs: 60_000 },
+      ],
+      sb
+    );
+    if (!rate.allowed) {
       return NextResponse.json(
-        { error: "Too many orders. Please wait a moment before trying again." },
-        { status: 429 }
+        {
+          error: "Too many orders. Please wait a moment before trying again.",
+          retryAfter: rate.retryAfterSeconds,
+        },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
       );
     }
-    // ─────────────────────────────────────────────────────────────────────────
 
     // Fail closed if ORDER_COOKIE_SECRET is missing before creating any session
     if (!process.env.ORDER_COOKIE_SECRET || process.env.ORDER_COOKIE_SECRET.trim().length === 0) {
@@ -76,7 +48,19 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { items, paymentMethod, orderType, customerName, customerPhone, whatsappOptIn } = body;
+    const {
+      items,
+      paymentMethod,
+      orderType,
+      customerName,
+      customerPhone,
+      whatsappOptIn,
+      idempotencyKey: bodyIdempotencyKey,
+    } = body;
+
+    const idempotencyKey = normalizeOrderIdempotencyKey(
+      bodyIdempotencyKey ?? req.headers.get("x-idempotency-key")
+    );
     const cleanCustomerName =
       typeof customerName === "string" ? customerName.trim().slice(0, 80) : "";
     const rawPhoneStr = typeof customerPhone === "string" ? customerPhone.trim() : "";
@@ -91,7 +75,6 @@ export async function POST(
       );
     }
 
-    // ── Basic shape validation ────────────────────────────────────────────────
     if (!Array.isArray(items) || items.length === 0 || !paymentMethod) {
       return NextResponse.json({ error: "Invalid order data" }, { status: 400 });
     }
@@ -100,7 +83,6 @@ export async function POST(
       return NextResponse.json({ error: "Invalid payment method" }, { status: 400 });
     }
 
-    // ── Per-item validation (before touching the DB) ──────────────────────────
     for (const item of items) {
       if (!item.menuItemId || typeof item.menuItemId !== "string") {
         return NextResponse.json(
@@ -116,15 +98,11 @@ export async function POST(
         );
       }
     }
-    // ─────────────────────────────────────────────────────────────────────────
 
-    const sb = createAdminClient();
-
-    // Enforce phoneRequired before creating any draft session or touching items
     const { data: hotelMeta } = await sb
       .from("hotels")
       .select(
-        "id, whatsapp_bill_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, is_repeating_customer_discount_enabled"
+        "id, plan, status, tax_rate, whatsapp_promotions_enabled, whatsapp_bill_enabled, whatsapp_provider_type, whatsapp_connection_status, whatsapp_paused, is_repeating_customer_discount_enabled"
       )
       .eq("id", hotelId)
       .maybeSingle();
@@ -133,7 +111,14 @@ export async function POST(
       return NextResponse.json({ error: "Restaurant not found" }, { status: 404 });
     }
 
-    const { phoneRequired, phoneReasonText } = getCustomerPhoneRequirement(hotelMeta as Hotel);
+    if (hotelMeta.status === "paused" || hotelMeta.status === "suspended") {
+      return NextResponse.json(
+        { error: "Restaurant is currently not accepting orders" },
+        { status: 400 }
+      );
+    }
+
+    const { phoneRequired, phoneReasonText } = getCustomerPhoneRequirement(hotelMeta as unknown as Hotel);
     if (phoneRequired && !normalizedCustomerPhone) {
       return NextResponse.json(
         {
@@ -145,9 +130,8 @@ export async function POST(
       );
     }
 
-    // ── Fetch authoritative prices from the DB (price injection prevention) ──
+    // Fetch authoritative prices from DB
     const menuItemIds: string[] = items.map((i: any) => i.menuItemId);
-
     const { data: dbItems, error: dbErr } = await sb
       .from("menu_items")
       .select("id, name, price, is_available")
@@ -160,8 +144,6 @@ export async function POST(
     }
 
     const dbItemMap = new Map(dbItems.map((i) => [i.id, i]));
-
-    // Make sure every requested item exists, is available, and belongs to this hotel
     for (const item of items) {
       if (!dbItemMap.has(item.menuItemId)) {
         return NextResponse.json(
@@ -170,34 +152,81 @@ export async function POST(
         );
       }
     }
-    // ─────────────────────────────────────────────────────────────────────────
 
-    // 1. Create a draft session
-    const finalOrderType = orderType === "takeaway" ? "takeaway" : "direct";
-    const { session, hotel, error } = await getOrCreateQuickServiceSession(hotelId, null, finalOrderType);
-    if (error) {
-      return NextResponse.json({ error }, { status: 400 });
+    const finalOrderType: "direct" | "takeaway" = orderType === "takeaway" ? "takeaway" : "direct";
+    const protectedPhone = normalizedCustomerPhone
+      ? tryProtectPhoneForCheckout(normalizedCustomerPhone)
+      : null;
+
+    const sessionItems = items.map((item: any) => {
+      const dbItem = dbItemMap.get(item.menuItemId)!;
+      return {
+        menu_item_id: item.menuItemId,
+        name: dbItem.name,
+        price: Number(dbItem.price),
+        quantity: Number(item.quantity),
+      };
+    });
+
+    const requestHash = idempotencyKey
+      ? computeQuickServiceOrderRequestHash({
+          hotelId,
+          orderType: finalOrderType,
+          paymentMethod,
+          customerPhone: normalizedCustomerPhone || null,
+          customerName: cleanCustomerName || null,
+          whatsappOptIn: Boolean(whatsappOptIn),
+          items: sessionItems.map((i) => ({ menuItemId: i.menu_item_id, quantity: i.quantity })),
+        })
+      : "";
+
+    const { data: rpcRows, error: rpcErr } = await sb.rpc(
+      "submit_quick_service_order_idempotent",
+      {
+        p_hotel_id: hotelId,
+        p_order_type: finalOrderType,
+        p_payment_method: paymentMethod,
+        p_customer_name: cleanCustomerName || null,
+        p_customer_phone: normalizedCustomerPhone || null,
+        p_customer_phone_hash: protectedPhone?.ok ? protectedPhone.phoneHash : null,
+        p_items: sessionItems,
+        p_idempotency_key: idempotencyKey,
+        p_request_hash: requestHash,
+        p_stale_seconds: 60,
+      }
+    );
+
+    if (rpcErr) {
+      throw rpcErr;
     }
 
-    if (normalizedCustomerPhone || cleanCustomerName) {
-      const protectedPhone = normalizedCustomerPhone
-        ? tryProtectPhoneForCheckout(normalizedCustomerPhone)
-        : null;
-      await sb
-        .from("table_sessions")
-        .update({
-          ...(cleanCustomerName ? { customer_name: cleanCustomerName } : {}),
-          ...(normalizedCustomerPhone ? { customer_phone: normalizedCustomerPhone } : {}),
-          ...(protectedPhone?.ok ? { customer_phone_hash: protectedPhone.phoneHash } : {}),
-        })
-        .eq("id", session.id)
-        .eq("hotel_id", hotelId);
+    const row = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    if (!row) {
+      throw new Error("Order transaction returned no result");
+    }
 
+    if (row.outcome === "hash_mismatch" || row.outcome === "in_progress") {
+      return NextResponse.json(row.payload || { error: "Conflict placing order" }, { status: 409 });
+    }
+
+    if (
+      row.outcome === "paused" ||
+      row.outcome === "hotel_not_found" ||
+      row.outcome === "replayed_missing"
+    ) {
+      return NextResponse.json(row.payload || { error: "Unable to place order" }, {
+        status: Number(row.http_status || 400),
+      });
+    }
+
+    const sessionRow = row.session_row as TableSession;
+
+    if (row.outcome === "created") {
       if (
         normalizedCustomerPhone &&
         whatsappOptIn === true &&
-        hotel?.whatsapp_promotions_enabled &&
-        isPlanFeatureEnabled(hotel?.plan, "whatsapp_offers")
+        hotelMeta.whatsapp_promotions_enabled &&
+        isPlanFeatureEnabled(hotelMeta.plan, "whatsapp_offers")
       ) {
         isPromotionsFeatureEnabled(sb)
           .then((flagOn) => {
@@ -215,45 +244,22 @@ export async function POST(
           })
           .catch(() => {});
       }
+
+      revalidateTag(`kitchen-orders-${hotelId}`);
+      revalidateTag(`staff-overview-${hotelId}`);
     }
-
-    // 2. Build session items using ONLY server-side prices
-    const sessionItems = items.map((item: any) => {
-      const dbItem = dbItemMap.get(item.menuItemId)!;
-      return {
-        session_id: session.id,
-        menu_item_id: item.menuItemId,
-        name: dbItem.name,          // use DB name
-        price: Number(dbItem.price), // use DB price — never trust client
-        quantity: Number(item.quantity),
-      };
-    });
-
-    const { error: insertErr } = await sb.from("session_items").insert(sessionItems);
-    if (insertErr) {
-      throw new Error("Failed to insert items");
-    }
-
-    // Recalculate totals before confirming (this updates total, tax, and discount)
-    await recalculateSessionTotals(session.id, hotel);
-
-    // 3. Confirm the order (generates order_number and sets status to payment_pending)
-    const finalSession = await confirmQuickServiceOrder(session.id, paymentMethod);
-
-    revalidateTag(`kitchen-orders-${hotelId}`);
-    revalidateTag(`staff-overview-${hotelId}`);
 
     const publicSession = mapPublicQuickServiceSession({
-      id: finalSession.id,
-      status: finalSession.status,
-      order_number: finalSession.orderNumber ?? null,
-      total: finalSession.total,
-      payment_method: finalSession.paymentMethod ?? null,
-      start_time: finalSession.startTime,
+      id: sessionRow.id,
+      status: sessionRow.status,
+      order_number: sessionRow.order_number ?? null,
+      total: Number(sessionRow.total || 0),
+      payment_method: sessionRow.payment_method ?? null,
+      start_time: sessionRow.start_time,
     });
 
     const response = NextResponse.json({ session: publicSession });
-    attachQuickServiceOrderCookie(req, response, hotelId, finalSession.id);
+    attachQuickServiceOrderCookie(req, response, hotelId, sessionRow.id);
     return response;
   } catch (err: any) {
     console.error("Quick service order error:", err);

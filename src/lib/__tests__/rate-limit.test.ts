@@ -321,27 +321,35 @@ test("5. Migration grants service_role access to every RPC the app invokes", () 
       "atomic_decrement_inventory",
       "claim_promotion_weekly_slot",
       "claim_whatsapp_outbox",
+      "cleanup_old_order_submissions",
       "consume_rate_limit",
       "erase_customer_everywhere",
       "generate_daily_order_number",
       "mark_whatsapp_outbox_dispatch_started",
       "record_login_failure_atomic",
       "recover_stale_whatsapp_outbox",
+      "submit_dine_order_idempotent",
+      "submit_quick_service_order_idempotent",
+      "submit_staff_order_idempotent",
     ]
   );
 
   const allMigrations = fs
     .readdirSync("C:/QR-DINE-CLOUD/supabase/migrations")
-    .filter((f) => f.endsWith(".sql") && !f.endsWith(".rollback.sql"))
+    .filter((f) => f.endsWith(".sql") && !f.endsWith(".rollback.sql") && !f.endsWith("_rollback.sql"))
     .map((f) => fs.readFileSync(path.join("C:/QR-DINE-CLOUD/supabase/migrations", f), "utf8"))
     .join("\n");
 
   for (const rpc of [
     "claim_promotion_weekly_slot",
     "claim_whatsapp_outbox",
+    "cleanup_old_order_submissions",
     "erase_customer_everywhere",
     "mark_whatsapp_outbox_dispatch_started",
     "recover_stale_whatsapp_outbox",
+    "submit_dine_order_idempotent",
+    "submit_quick_service_order_idempotent",
+    "submit_staff_order_idempotent",
   ]) {
     assert.ok(allMigrations.includes(`GRANT EXECUTE ON FUNCTION public.${rpc}`), `Missing service_role grant for ${rpc}`);
   }

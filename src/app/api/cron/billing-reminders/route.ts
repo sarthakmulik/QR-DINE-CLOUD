@@ -2,6 +2,7 @@ import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runOwnerBillingNotifications } from "@/lib/owner-notifications";
+import { cleanupOldOrderSubmissions } from "@/lib/order-idempotency";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,15 @@ export async function GET(req: Request) {
     const sb = createAdminClient();
     const result = await runOwnerBillingNotifications({ dryRun }, { sb });
 
+    let orderSubmissionsDeleted = 0;
+    if (!dryRun) {
+      try {
+        orderSubmissionsDeleted = await cleanupOldOrderSubmissions(sb, 24, 500);
+      } catch (cleanupErr) {
+        console.error("[Billing Cron] order_submissions cleanup failed (non-blocking):", cleanupErr);
+      }
+    }
+
     if (dryRun) {
       return NextResponse.json({
         success: true,
@@ -54,6 +64,7 @@ export async function GET(req: Request) {
       emailedCount: result.emailedCount,
       suspendedCount: result.suspendedCount,
       skippedSuspendCount: result.autoSuspendEnabled ? 0 : result.wouldSuspendCount,
+      orderSubmissionsDeleted,
     });
   } catch (err: any) {
     console.error("Cron Error:", err);
