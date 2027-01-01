@@ -12,6 +12,11 @@ import { ClientDate } from "@/components/ui/client-date";
 import { formatINR, formatDateTime } from "@/lib/utils";
 import { Bell, LogOut, Check, ShoppingBag, Loader2, User, HelpCircle, Utensils, BellRing, BellOff, Plus, Minus, Search, ShieldAlert, QrCode, Banknote } from "lucide-react";
 import { Camera } from "@capacitor/camera";
+import {
+  clearPendingIdempotencyKey,
+  getOrCreatePendingIdempotencyKey,
+  type PendingIdempotencyEntry,
+} from "@/lib/client-idempotency";
 
 interface TableItem {
   id: string;
@@ -339,8 +344,13 @@ export default function StaffPanelPage() {
     }
   }
 
+  const submittingOrderRef = useRef(false);
+  const pendingOrderKeyRef = useRef<PendingIdempotencyEntry | null>(null);
+
   async function submitOrderToSession() {
+    if (submittingOrderRef.current || performingAction) return;
     if (!selectedTable?.currentSession) return;
+    submittingOrderRef.current = true;
     setPerformingAction(true);
     try {
       const itemsPayload = Object.entries(cart)
@@ -357,29 +367,42 @@ export default function StaffPanelPage() {
 
       if (itemsPayload.length === 0) {
         setIsAddingItems(false);
-        setPerformingAction(false);
         return;
       }
 
-      await authFetch("/api/staff/order", {
+      const fingerprint = JSON.stringify({
+        sessionId: selectedTable.currentSession.id,
+        items: [...itemsPayload]
+          .map((i) => ({ menuItemId: i.menuItemId, quantity: i.quantity }))
+          .sort((a, b) => a.menuItemId.localeCompare(b.menuItemId)),
+      });
+      const idempotencyKey = getOrCreatePendingIdempotencyKey(pendingOrderKeyRef, fingerprint);
+
+      const res = await authFetch("/api/staff/order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey,
           sessionId: selectedTable.currentSession.id,
           items: itemsPayload,
         }),
       });
+      if (!res.ok) {
+        throw new Error("Order request failed");
+      }
+      clearPendingIdempotencyKey(pendingOrderKeyRef);
       setCart({});
       setIsAddingItems(false);
       loadData();
     } catch (e) {
       alert("Failed to add items");
     } finally {
+      submittingOrderRef.current = false;
       setPerformingAction(false);
     }
   }
 
-  // Audio alert reference
+      // Audio alert reference
   const prevRequestsCountRef = useRef<number | null>(null);
   const prevDangerTablesRef = useRef<Set<string>>(new Set());
 

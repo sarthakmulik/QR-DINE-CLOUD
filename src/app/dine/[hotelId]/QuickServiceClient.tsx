@@ -14,6 +14,11 @@ import { WelcomeAnimation } from "@/components/ui/WelcomeAnimation";
 import { qsThemes } from "@/lib/qs-themes";
 import { hexToRgbString, getContrastTextColor, ensureAccessibleForeground } from "@/lib/theme";
 import { normalizePhoneE164 } from "@/lib/phone";
+import {
+  clearPendingIdempotencyKey,
+  getOrCreatePendingIdempotencyKey,
+  type PendingIdempotencyEntry,
+} from "@/lib/client-idempotency";
 
 type MappedMenuItem = {
   id: string;
@@ -108,6 +113,8 @@ export default function QuickServiceClient({
   const [showCart, setShowCart] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
+  const confirmOrderRef = useRef(false);
+  const pendingOrderKeyRef = useRef<PendingIdempotencyEntry | null>(null);
   const [showPayment, setShowPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "UPI" | "Card" | null>(null);
   const [qsCustomerName, setQsCustomerName] = useState("");
@@ -520,13 +527,29 @@ export default function QuickServiceClient({
       showUiError("Please select a payment method");
       return;
     }
-    if (isProcessing) return;
+    if (confirmOrderRef.current || isProcessing) return;
+    confirmOrderRef.current = true;
     setIsProcessing(true);
+
+    const orderFingerprint = JSON.stringify({
+      hotelId,
+      orderType: mode === "takeaway" ? "takeaway" : "direct",
+      paymentMethod,
+      customerName: qsCustomerName.trim(),
+      customerPhone: normalizedQsPhone || "",
+      whatsappOptIn: Boolean(qsWhatsappOptIn),
+      items: [...cart]
+        .map((i) => ({ menuItemId: i.id, quantity: i.quantity }))
+        .sort((a, b) => a.menuItemId.localeCompare(b.menuItemId)),
+    });
+    const idempotencyKey = getOrCreatePendingIdempotencyKey(pendingOrderKeyRef, orderFingerprint);
+
     try {
       const res = await fetch(`/api/quick-service/${hotelId}/order`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey,
           items: cart.map(i => ({ menuItemId: i.id, name: i.name, price: i.price, quantity: i.quantity })),
           paymentMethod,
           orderType: mode === 'takeaway' ? 'takeaway' : 'direct',
@@ -538,9 +561,11 @@ export default function QuickServiceClient({
       const data = await res.json();
       if (!res.ok) {
         showUiError(data.error || "Unable to place order.");
+        setIsProcessing(false);
         return;
       }
-      
+
+      clearPendingIdempotencyKey(pendingOrderKeyRef);
       const session = data.session;
       
       setCart([]);
@@ -553,15 +578,20 @@ export default function QuickServiceClient({
       localStorage.setItem(`qr_dine_qs_sessions_${hotelId}`, JSON.stringify(newOrders.map(o => o.id)));
       localStorage.removeItem(`qr_dine_qs_session_${hotelId}`);
 
-      // If payment is UPI/Card and a gateway is configured, auto-initiate
+      // If payment is UPI/Card and a gateway is configured, auto-initiate.
+      // Do not clear isProcessing when triggerOnlinePayment leaves Razorpay open;
+      // triggerOnlinePayment manages isProcessing across modal handlers.
       const pg = (hotel as any)?.paymentSettings?.active_pg;
       if ((paymentMethod === "UPI" || paymentMethod === "Card") && pg && pg !== "none") {
         await triggerOnlinePayment(session);
+        return;
       }
+      setIsProcessing(false);
     } catch (err) {
       showUiError("Failed to place order. Please try again.");
-    } finally {
       setIsProcessing(false);
+    } finally {
+      confirmOrderRef.current = false;
     }
   }
 

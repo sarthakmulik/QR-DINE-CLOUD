@@ -7,6 +7,11 @@ import QRCode from "qrcode";
 import { generateBrandColors } from "@/lib/theme";
 import { WelcomeAnimation } from "@/components/ui/WelcomeAnimation";
 import { normalizePhoneE164 } from "@/lib/phone";
+import {
+  clearPendingIdempotencyKey,
+  getOrCreatePendingIdempotencyKey,
+  type PendingIdempotencyEntry,
+} from "@/lib/client-idempotency";
 
 interface MenuItem {
   id: string;
@@ -894,6 +899,8 @@ export default function DineClient({
   const [waiterCallCooldown, setWaiterCallCooldown] = useState(false);
   const [cashRequested, setCashRequested] = useState(false);
   const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
+  const placingOrderRef = useRef(false);
+  const pendingOrderKeyRef = useRef<PendingIdempotencyEntry | null>(null);
 
   const [countdown, setCountdown] = useState(5);
   const [startCountdown, setStartCountdown] = useState(false);
@@ -1743,7 +1750,7 @@ export default function DineClient({
   }, [state]);
 
   async function placeOrder() {
-    if (cart.length === 0) return;
+    if (placingOrderRef.current || ordering || cart.length === 0) return;
 
     const normalizedPhone = normalizePhoneE164(customerPhone);
     if (
@@ -1757,11 +1764,26 @@ export default function DineClient({
       return;
     }
 
+    placingOrderRef.current = true;
     setOrdering(true);
 
     // Optimistic UI: show confirmed immediately, clear cart
     const cartSnapshot = [...cart];
     const prevState = state;
+    const activeSessionId = state.type === "menu" ? state.sessionId : undefined;
+    const orderFingerprint = JSON.stringify({
+      hotelId,
+      tableNumber,
+      sessionId: activeSessionId || null,
+      customerName: customerName.trim(),
+      customerPhone: normalizedPhone || "",
+      whatsappOptIn: Boolean(whatsappOptIn),
+      items: [...cartSnapshot]
+        .map((c) => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
+        .sort((a, b) => a.menuItemId.localeCompare(b.menuItemId)),
+    });
+    const idempotencyKey = getOrCreatePendingIdempotencyKey(pendingOrderKeyRef, orderFingerprint);
+
     setCart([]);
     setShowCart(false);
     setShowIdentityModal(false);
@@ -1777,11 +1799,12 @@ export default function DineClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey,
           items: cartSnapshot.map((c) => ({
             menuItemId: c.menuItemId,
             quantity: c.quantity,
           })),
-          sessionId: state.type === "menu" ? state.sessionId : undefined,
+          sessionId: activeSessionId,
           customerName: customerName || undefined,
           customerPhone: normalizedPhone || undefined,
           whatsappOptIn: whatsappOptIn || undefined,
@@ -1791,11 +1814,13 @@ export default function DineClient({
       const data = await res.json();
 
       if (res.status === 403 && data.error === "session_closed") {
+        clearPendingIdempotencyKey(pendingOrderKeyRef);
         setState({ type: "closed" });
         return;
       }
 
       if (res.status === 423) {
+        clearPendingIdempotencyKey(pendingOrderKeyRef);
         // Checkout locked — restore state
         setState({
           type: "checkout",
@@ -1814,6 +1839,11 @@ export default function DineClient({
       }
 
       if (!res.ok) {
+        // Keep pending idempotency key on transient/network errors so retries stay idempotent;
+        // rotate if server explicitly rejected key mismatch.
+        if (data?.error === "idempotency_payload_mismatch") {
+          clearPendingIdempotencyKey(pendingOrderKeyRef);
+        }
         // Restore cart on failure
         setCart(cartSnapshot);
         setShowCart(true);
@@ -1822,15 +1852,18 @@ export default function DineClient({
           setShowIdentityModal(true);
         }
         showToast(data.message || data.error || "Failed to place order. Please try again.", "error");
+        return;
       }
+      clearPendingIdempotencyKey(pendingOrderKeyRef);
       // On success — state already shows "confirmed" from optimistic update
     } catch {
-      // Restore cart on network error
+      // Restore cart on network error (keep pendingOrderKeyRef for safe retry)
       setCart(cartSnapshot);
       setShowCart(true);
       setState(prevState);
       showToast("Network error. Please check your connection and try again.", "error");
     } finally {
+      placingOrderRef.current = false;
       setOrdering(false);
     }
   }

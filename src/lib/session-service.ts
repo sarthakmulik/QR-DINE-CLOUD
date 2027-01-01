@@ -966,13 +966,17 @@ async function findActiveCustomerByPhone(
   return byLegacyPhone || null;
 }
 
-async function calculateLoyaltyDiscount(hotelId: string, phone: string): Promise<number> {
+export async function calculateLoyaltyDiscount(
+  hotelId: string,
+  phone: string,
+  sbOverride?: any
+): Promise<number> {
   try {
     const normalized = normalizePhoneE164(phone);
     if (!normalized) return 0;
 
     const protectedPhone = tryProtectPhoneForCheckout(normalized);
-    const sb = admin();
+    const sb = sbOverride ?? admin();
     const customer = await findActiveCustomerByPhone(
       sb,
       hotelId,

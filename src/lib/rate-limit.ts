@@ -95,6 +95,58 @@ export async function consumeRateLimit(
   };
 }
 
+export function getClientIp(req: Request): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  return realIp || "unknown";
+}
+
+/**
+ * Fail-open wrapper for customer ordering and payment initiation paths:
+ * if the rate-limit RPC/database itself errors, log it and allow the request through.
+ */
+export async function consumeRateLimitFailOpen(
+  key: string,
+  maxAttempts: number,
+  windowMs: number,
+  sbClient?: any
+): Promise<RateLimitResult> {
+  try {
+    return await consumeRateLimit(key, maxAttempts, windowMs, sbClient);
+  } catch (err) {
+    console.error("[rate-limit] Check failed (failing open for order/payment):", {
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      allowed: true,
+      remainingAttempts: maxAttempts,
+      lockTimeLeft: 0,
+    };
+  }
+}
+
+export async function enforceRateLimitsFailOpen(
+  checks: Array<{ key: string; maxAttempts: number; windowMs: number }>,
+  sbClient?: any
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const results = await Promise.all(
+    checks.map((c) => consumeRateLimitFailOpen(c.key, c.maxAttempts, c.windowMs, sbClient))
+  );
+  const blocked = results.find((r) => !r.allowed);
+  if (blocked) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, blocked.lockTimeLeft || 1),
+    };
+  }
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
 export async function resetLoginAttempts(key: string, sbClient?: any): Promise<void> {
   const sb = sbClient ?? createAdminClient();
   await sb.from("rate_limits").delete().eq("key", key);
