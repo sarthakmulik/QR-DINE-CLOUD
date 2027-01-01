@@ -27,6 +27,7 @@ import {
   Receipt,
   Bell,
   Megaphone,
+  ContactRound,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useTheme } from "next-themes";
@@ -68,6 +69,7 @@ export function DashboardSidebar({
     { href: "/dashboard/history", label: "Order History", icon: BarChart3 },
     { href: "/dashboard/analytics", label: "Analytics", icon: TrendingUp },
     { href: "/dashboard/staff", label: "Staff Panel", icon: Users },
+    { href: "/dashboard/customers", label: "Customers", icon: ContactRound },
     { href: "/dashboard/coupons", label: "Coupons", icon: Ticket },
     { href: "/dashboard/feedback", label: "Customer Reviews", icon: MessageSquare },
     { href: "/dashboard/notifications", label: "Notifications", icon: Bell },

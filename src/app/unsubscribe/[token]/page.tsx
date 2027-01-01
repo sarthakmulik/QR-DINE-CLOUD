@@ -100,6 +100,14 @@ export default function WhatsappUnsubscribePage() {
             <p className="text-xs text-gray-400">
               Order bills will still work normally when you dine with them.
             </p>
+            <div className="pt-2">
+              <a
+                href="/privacy"
+                className="text-xs font-medium text-brand-600 hover:underline"
+              >
+                Privacy Notice &amp; Delete Data Everywhere →
+              </a>
+            </div>
           </div>
         ) : (
           <div className="py-2 space-y-4">

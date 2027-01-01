@@ -1390,7 +1390,17 @@ export default function QuickServiceClient({
                       />
                       <span>
                         Yes, send me offers &amp; updates on WhatsApp from{" "}
-                        <strong>{hotel?.name || "this restaurant"}</strong>. (Unsubscribe anytime)
+                        <strong>{hotel?.name || "this restaurant"}</strong>. (Unsubscribe anytime ·{" "}
+                        <a
+                          href="/privacy"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="underline font-medium"
+                        >
+                          Privacy Notice
+                        </a>
+                        )
                       </span>
                     </label>
                   )}

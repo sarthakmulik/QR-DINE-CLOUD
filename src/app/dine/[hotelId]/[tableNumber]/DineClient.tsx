@@ -2357,7 +2357,17 @@ export default function DineClient({
                     className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
                   />
                   <span>
-                    Yes, send me offers &amp; updates on WhatsApp from <strong>{state.hotelName}</strong>. (Unsubscribe anytime)
+                    Yes, send me offers &amp; updates on WhatsApp from <strong>{state.hotelName}</strong>. (Unsubscribe anytime ·{" "}
+                    <a
+                      href="/privacy"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="underline font-medium hover:text-brand-600"
+                    >
+                      Privacy Notice
+                    </a>
+                    )
                   </span>
                 </label>
               )}
@@ -3574,7 +3584,17 @@ export default function DineClient({
                         className="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600"
                       />
                       <span>
-                        Yes, send me offers &amp; updates on WhatsApp from <strong>{state.hotelName}</strong>. (Unsubscribe anytime)
+                        Yes, send me offers &amp; updates on WhatsApp from <strong>{state.hotelName}</strong>. (Unsubscribe anytime ·{" "}
+                        <a
+                          href="/privacy"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="underline font-medium hover:text-brand-600"
+                        >
+                          Privacy Notice
+                        </a>
+                        )
                       </span>
                     </label>
                   )}

@@ -11,6 +11,7 @@ import { getCustomerPhoneRequirement, mapPublicQuickServiceSession } from "@/lib
 import type { Hotel } from "@/lib/types";
 import { attachQuickServiceOrderCookie } from "@/lib/order-cookie";
 import { normalizePhoneE164 } from "@/lib/phone";
+import { tryProtectPhoneForCheckout } from "@/lib/phone-crypto";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 
 // ─── Simple in-process rate limiter for order creation ───────────────────────
@@ -176,9 +177,13 @@ export async function POST(
     }
 
     if (normalizedCustomerPhone) {
+      const protectedPhone = tryProtectPhoneForCheckout(normalizedCustomerPhone);
       await sb
         .from("table_sessions")
-        .update({ customer_phone: normalizedCustomerPhone })
+        .update({
+          customer_phone: normalizedCustomerPhone,
+          ...(protectedPhone.ok ? { customer_phone_hash: protectedPhone.phoneHash } : {}),
+        })
         .eq("id", session.id)
         .eq("hotel_id", hotelId);
 

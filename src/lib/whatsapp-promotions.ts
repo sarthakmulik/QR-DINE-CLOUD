@@ -3,6 +3,7 @@ import type { Hotel } from "./types";
 import { createAdminClient } from "./supabase/admin";
 import { decryptWhatsappSecret, encryptWhatsappSecret } from "./whatsapp-crypto";
 import { normalizePhone, normalizePhoneE164 } from "./phone";
+import { resolveDecryptedPhone, tryProtectPhoneForCheckout } from "./phone-crypto";
 import {
   QRDINE_PROMO_TEMPLATE_NAME,
   WhatsappConnectError,
@@ -94,12 +95,28 @@ export async function getOrCreateUnsubscribeLink(
   sb: any,
   input: { hotelId: string; hotelName: string; normalizedPhone: string }
 ): Promise<{ id: string; token: string }> {
-  const { data: existing } = await sb
-    .from("whatsapp_unsubscribe_links")
-    .select("id, token")
-    .eq("hotel_id", input.hotelId)
-    .eq("normalized_phone", input.normalizedPhone)
-    .maybeSingle();
+  const protectedPhone = tryProtectPhoneForCheckout(input.normalizedPhone);
+  let existing: { id: string; token: string } | null = null;
+
+  if (protectedPhone.ok) {
+    const res = await sb
+      .from("whatsapp_unsubscribe_links")
+      .select("id, token")
+      .eq("scope", "hotel")
+      .eq("hotel_id", input.hotelId)
+      .eq("phone_hash", protectedPhone.phoneHash)
+      .maybeSingle();
+    existing = res.data;
+  }
+  if (!existing) {
+    const res = await sb
+      .from("whatsapp_unsubscribe_links")
+      .select("id, token")
+      .eq("hotel_id", input.hotelId)
+      .eq("normalized_phone", input.normalizedPhone)
+      .maybeSingle();
+    existing = res.data;
+  }
 
   if (existing) {
     return { id: existing.id, token: existing.token };
@@ -110,9 +127,17 @@ export async function getOrCreateUnsubscribeLink(
     .from("whatsapp_unsubscribe_links")
     .insert({
       token,
+      scope: "hotel",
       hotel_id: input.hotelId,
       hotel_name_snapshot: input.hotelName,
       normalized_phone: input.normalizedPhone,
+      ...(protectedPhone.ok
+        ? {
+            phone_enc: protectedPhone.phoneEnc,
+            phone_hash: protectedPhone.phoneHash,
+            phone_last4: protectedPhone.phoneLast4,
+          }
+        : {}),
     })
     .select("id, token")
     .maybeSingle();
@@ -140,21 +165,65 @@ export async function getPromotionAudienceSnapshot(
 ) {
   const { data: customers, error } = await sb
     .from("customers")
-    .select("id, phone, name, total_visits, last_visit_date, whatsapp_opt_in, whatsapp_opt_out")
+    .select("id, phone, phone_enc, phone_hash, name, total_visits, last_visit_date, whatsapp_opt_in, whatsapp_opt_out")
     .eq("hotel_id", hotelId)
+    .is("deleted_at", null)
     .eq("whatsapp_opt_in", true)
     .eq("whatsapp_opt_out", false);
 
   if (error) throw new Error(error.message);
 
+  // Exclude permanently tombstoned hashes (hotel opt-out or global erasure)
+  const tombstonedHashes = new Set<string>();
+  const { data: tombstones } = await sb
+    .from("customer_opt_out_tombstones")
+    .select("phone_hash, scope, hotel_id")
+    .in("scope", ["hotel", "global_erasure"]);
+
+  for (const t of tombstones || []) {
+    if (t.scope === "global_erasure" || (t.scope === "hotel" && t.hotel_id === hotelId)) {
+      if (t.phone_hash) tombstonedHashes.add(String(t.phone_hash));
+    }
+  }
+
   const thirtyDaysAgoMs = now.getTime() - 30 * 24 * 60 * 60 * 1000;
   const sevenDaysAgoIso = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-  const matching = (customers || []).filter((c: any) => {
-    const e164 = normalizePhoneE164(c.phone);
-    if (!e164) return false;
+  const resolvedCustomers: Array<{
+    id: string;
+    normalizedPhone: string;
+    phoneHash: string | null;
+    name: string | null;
+    total_visits: number;
+    last_visit_date: string | null;
+  }> = [];
+
+  for (const c of customers || []) {
+    let e164: string | null = null;
+    try {
+      e164 = resolveDecryptedPhone(c.phone_enc, c.phone);
+    } catch {
+      e164 = normalizePhoneE164(c.phone);
+    }
+    if (!e164) continue;
+
+    const protectedRes = tryProtectPhoneForCheckout(e164);
+    const hash = c.phone_hash || (protectedRes.ok ? protectedRes.phoneHash : null);
+    if (hash && tombstonedHashes.has(hash)) continue;
+
+    resolvedCustomers.push({
+      id: c.id,
+      normalizedPhone: e164,
+      phoneHash: hash,
+      name: c.name ?? null,
+      total_visits: Number(c.total_visits || 0),
+      last_visit_date: c.last_visit_date ?? null,
+    });
+  }
+
+  const matching = resolvedCustomers.filter((c) => {
     if (audience === "repeat_2_plus") {
-      return Number(c.total_visits || 0) >= 2;
+      return c.total_visits >= 2;
     }
     if (audience === "inactive_30_days") {
       if (!c.last_visit_date) return true;
@@ -163,35 +232,47 @@ export async function getPromotionAudienceSnapshot(
     return true;
   });
 
-  // Check rolling 7-day promotion count per normalized phone
+  // Check rolling 7-day promotion count per phone_hash or normalized phone
   const { data: recentSent } = await sb
     .from("whatsapp_promotion_recipients")
-    .select("normalized_phone")
+    .select("normalized_phone, phone_hash")
     .eq("hotel_id", hotelId)
     .in("status", ["queued", "accepted"])
     .gte("sent_at", sevenDaysAgoIso);
 
-  const countByPhone = new Map<string, number>();
+  const countByKey = new Map<string, number>();
   for (const row of recentSent || []) {
-    const k = String(row.normalized_phone || "");
-    countByPhone.set(k, (countByPhone.get(k) || 0) + 1);
+    const k = String(row.phone_hash || row.normalized_phone || "");
+    if (k) countByKey.set(k, (countByKey.get(k) || 0) + 1);
   }
 
-  const eligible: Array<{ id: string; normalizedPhone: string; name: string | null }> = [];
+  const eligible: Array<{
+    id: string;
+    normalizedPhone: string;
+    phoneHash: string | null;
+    name: string | null;
+  }> = [];
   let weeklyCappedCount = 0;
 
   for (const c of matching) {
-    const norm = normalizePhoneE164(c.phone);
-    if (!norm) continue;
-    if ((countByPhone.get(norm) || 0) >= 2) {
+    const count =
+      (c.phoneHash ? countByKey.get(c.phoneHash) : undefined) ??
+      countByKey.get(c.normalizedPhone) ??
+      0;
+    if (count >= 2) {
       weeklyCappedCount++;
       continue;
     }
-    eligible.push({ id: c.id, normalizedPhone: norm, name: c.name ?? null });
+    eligible.push({
+      id: c.id,
+      normalizedPhone: c.normalizedPhone,
+      phoneHash: c.phoneHash,
+      name: c.name,
+    });
   }
 
   return {
-    totalOptedIn: (customers || []).length,
+    totalOptedIn: resolvedCustomers.length,
     audienceMatched: matching.length,
     weeklyCappedCount,
     eligibleCount: eligible.length,
@@ -302,6 +383,7 @@ export async function createWhatsappPromotionCampaign(
         hotel_id: hotel.id,
         customer_id: recipient.id,
         normalized_phone: recipient.normalizedPhone,
+        phone_hash: recipient.phoneHash,
         customer_name: recipient.name,
         unsubscribe_link_id: link.id,
         status: "pending",

@@ -918,7 +918,7 @@ async function settleCapturedPayment(
       settled_at: nowIso,
     });
 
-    if (session.customer_phone) {
+    if (session.customer_phone && !(session as any).erase_phone_on_close) {
       d.enqueueWhatsappBillFn(
         {
           sessionId: session.id,

@@ -322,6 +322,7 @@ test("5. Migration grants service_role access to every RPC the app invokes", () 
       "claim_promotion_weekly_slot",
       "claim_whatsapp_outbox",
       "consume_rate_limit",
+      "erase_customer_everywhere",
       "generate_daily_order_number",
       "mark_whatsapp_outbox_dispatch_started",
       "record_login_failure_atomic",
@@ -338,6 +339,7 @@ test("5. Migration grants service_role access to every RPC the app invokes", () 
   for (const rpc of [
     "claim_promotion_weekly_slot",
     "claim_whatsapp_outbox",
+    "erase_customer_everywhere",
     "mark_whatsapp_outbox_dispatch_started",
     "recover_stale_whatsapp_outbox",
   ]) {

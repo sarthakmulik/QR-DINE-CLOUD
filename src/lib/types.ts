@@ -135,6 +135,8 @@ export interface TableSession {
   assigned_staff_id?: string | null;
   customer_name?: string | null;
   customer_phone?: string | null;
+  customer_phone_hash?: string | null;
+  erase_phone_on_close?: boolean;
   checkout_initiated_at?: string | null;
   order_type?: "dine_in" | "takeaway" | "delivery" | "zomato" | "swiggy" | "direct";
   customer_address?: string | null;
@@ -484,6 +486,8 @@ export function sanitizePublicTableSession<T extends Record<string, any>>(sessio
     customerName: _customerName,
     customerPhone: _customerPhone,
     customer_phone: _rawCustomerPhone,
+    customer_phone_hash: _customerPhoneHash,
+    erase_phone_on_close: _erasePhoneOnClose,
     customerAddress: _customerAddress,
     deliveryPartnerName: _deliveryPartnerName,
     deliveryPartnerPhone: _deliveryPartnerPhone,

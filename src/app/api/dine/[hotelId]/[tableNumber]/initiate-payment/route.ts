@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { initiateGatewayPayment } from "@/lib/payment-verification";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { normalizePhoneE164 } from "@/lib/phone";
+import { tryProtectPhoneForCheckout } from "@/lib/phone-crypto";
 import { recordCustomerWhatsappOptIn } from "@/lib/session-service";
 import { isPromotionsFeatureEnabled } from "@/lib/whatsapp-promotions";
 
@@ -25,9 +26,13 @@ export async function POST(
     const normalizedCustomerPhone = normalizePhoneE164(body?.customerPhone);
     if (normalizedCustomerPhone) {
       const sb = createAdminClient();
+      const protectedPhone = tryProtectPhoneForCheckout(normalizedCustomerPhone);
       await sb
         .from("table_sessions")
-        .update({ customer_phone: normalizedCustomerPhone })
+        .update({
+          customer_phone: normalizedCustomerPhone,
+          ...(protectedPhone.ok ? { customer_phone_hash: protectedPhone.phoneHash } : {}),
+        })
         .eq("id", sessionId)
         .eq("hotel_id", hotelId)
         .is("customer_phone", null);

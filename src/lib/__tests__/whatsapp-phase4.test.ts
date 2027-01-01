@@ -78,62 +78,83 @@ test("Phase 4: TS normalizePhone matches SQL normalize_phone_e164 across leading
 });
 
 test("Phase 4: loyalty & opt-in deduplicate phone formats into single E.164 customer row and respect opt-out", async () => {
-  const customers: any[] = [];
-  let seq = 1;
-  const mockSb = {
-    from: (table: string) => {
-      assert.equal(table, "customers");
-      const eqs: Array<[string, any]> = [];
-      const chain: any = {
-        select: () => chain,
-        eq: (k: string, v: any) => {
-          eqs.push([k, v]);
+  await withEnv(
+    {
+      PHONE_ENCRYPTION_SECRET: TEST_SECRET,
+      PHONE_HASH_SECRET: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    },
+    async () => {
+      const customers: any[] = [];
+      let seq = 1;
+      const mockSb = {
+        from: (table: string) => {
+          assert.ok(table === "customers" || table === "customer_opt_out_tombstones");
+          const eqs: Array<[string, any]> = [];
+          const iss: Array<[string, any]> = [];
+          const chain: any = {
+            select: () => chain,
+            eq: (k: string, v: any) => {
+              eqs.push([k, v]);
+              return chain;
+            },
+            is: (k: string, v: any) => {
+              iss.push([k, v]);
+              return chain;
+            },
+            limit: async () => ({ data: [], error: null }),
+            maybeSingle: async () => ({
+              data:
+                table === "customers"
+                  ? customers.find(
+                      (c) =>
+                        eqs.every(([k, v]) => c[k] === v) &&
+                        iss.every(([k, v]) => (c[k] ?? null) === v)
+                    ) ?? null
+                  : null,
+              error: null,
+            }),
+            insert: async (row: any) => {
+              const dup = customers.find((c) => c.hotel_id === row.hotel_id && c.phone === row.phone);
+              if (dup) throw new Error("23505 duplicate");
+              customers.push({ id: `cust-${seq++}`, ...row });
+              return { error: null };
+            },
+            update: (patch: Record<string, any>) => ({
+              eq: async (k: string, v: any) => {
+                const row = customers.find((c) => c[k] === v);
+                if (row) Object.assign(row, patch);
+                return { error: null };
+              },
+            }),
+          };
           return chain;
         },
-        maybeSingle: async () => ({
-          data: customers.find((c) => eqs.every(([k, v]) => c[k] === v)) ?? null,
-          error: null,
-        }),
-        insert: async (row: any) => {
-          const dup = customers.find((c) => c.hotel_id === row.hotel_id && c.phone === row.phone);
-          if (dup) throw new Error("23505 duplicate");
-          customers.push({ id: `cust-${seq++}`, ...row });
-          return { error: null };
-        },
-        update: (patch: Record<string, any>) => ({
-          eq: async (k: string, v: any) => {
-            const row = customers.find((c) => c[k] === v);
-            if (row) Object.assign(row, patch);
-            return { error: null };
-          },
-        }),
       };
-      return chain;
-    },
-  };
 
-  await processLoyaltyOnCheckout("hotel-1", "09876543210", 0, 250, mockSb);
-  await processLoyaltyOnCheckout("hotel-1", "+91 98765-43210", 5, 300, mockSb);
-  assert.equal(customers.length, 1);
-  assert.equal(customers[0].phone, "+919876543210");
-  assert.equal(customers[0].total_visits, 2);
-  assert.equal(customers[0].whatsapp_opt_in, undefined); // never auto-opted-in
+      await processLoyaltyOnCheckout("hotel-1", "09876543210", 0, 250, mockSb);
+      await processLoyaltyOnCheckout("hotel-1", "+91 98765-43210", 5, 300, mockSb);
+      assert.equal(customers.length, 1);
+      assert.equal(customers[0].phone, "+919876543210");
+      assert.equal(customers[0].total_visits, 2);
+      assert.equal(customers[0].whatsapp_opt_in, undefined); // never auto-opted-in
 
-  const optIn1 = await recordCustomerWhatsappOptIn(
-    { hotelId: "hotel-1", phoneNumber: "09876543210", customerName: "Asha", source: "dine_in" },
-    mockSb
+      const optIn1 = await recordCustomerWhatsappOptIn(
+        { hotelId: "hotel-1", phoneNumber: "09876543210", customerName: "Asha", source: "dine_in" },
+        mockSb
+      );
+      assert.equal(optIn1.recorded, true);
+      assert.equal(customers[0].whatsapp_opt_in, true);
+
+      // Permanent opt-out blocks subsequent opt-in
+      customers[0].whatsapp_opt_out = true;
+      const optInAfterOptOut = await recordCustomerWhatsappOptIn(
+        { hotelId: "hotel-1", phoneNumber: "9876543210", source: "quick_service" },
+        mockSb
+      );
+      assert.equal(optInAfterOptOut.recorded, false);
+      assert.equal(optInAfterOptOut.optedOutBlocked, true);
+    }
   );
-  assert.equal(optIn1.recorded, true);
-  assert.equal(customers[0].whatsapp_opt_in, true);
-
-  // Permanent opt-out blocks subsequent opt-in
-  customers[0].whatsapp_opt_out = true;
-  const optInAfterOptOut = await recordCustomerWhatsappOptIn(
-    { hotelId: "hotel-1", phoneNumber: "9876543210", source: "quick_service" },
-    mockSb
-  );
-  assert.equal(optInAfterOptOut.recorded, false);
-  assert.equal(optInAfterOptOut.optedOutBlocked, true);
 });
 
 test("Phase 4: IST quiet hours (10:00-20:00 IST), weekly cap <= 2, random unsubscribe token, & feature flag off by default", async () => {
@@ -246,6 +267,7 @@ test("Phase 4: IST quiet hours (10:00-20:00 IST), weekly cap <= 2, random unsubs
       from: (table: string) => {
         const eqs: Array<[string, any]> = [];
         const ins: Array<[string, any[]]> = [];
+        const iss: Array<[string, any]> = [];
         const chain: any = {
           select: () => chain,
           eq: (k: string, v: any) => {
@@ -254,6 +276,10 @@ test("Phase 4: IST quiet hours (10:00-20:00 IST), weekly cap <= 2, random unsubs
           },
           in: (k: string, vals: any[]) => {
             ins.push([k, vals]);
+            return chain;
+          },
+          is: (k: string, v: any) => {
+            iss.push([k, v]);
             return chain;
           },
           gte: () => chain,
@@ -274,9 +300,17 @@ test("Phase 4: IST quiet hours (10:00-20:00 IST), weekly cap <= 2, random unsubs
             return { data: null, error: null };
           },
           then: (resolve: any) => {
-            const pool = table === "customers" ? customers : recipients;
+            const pool =
+              table === "customers"
+                ? customers
+                : table === "customer_opt_out_tombstones"
+                  ? []
+                  : recipients;
             const filtered = pool.filter(
-              (r) => eqs.every(([k, v]) => r[k] === v) && ins.every(([k, vals]) => vals.includes(r[k]))
+              (r) =>
+                eqs.every(([k, v]) => r[k] === v) &&
+                ins.every(([k, vals]) => vals.includes(r[k])) &&
+                iss.every(([k, v]) => (r[k] ?? null) === v)
             );
             resolve({ data: filtered, error: null });
           },

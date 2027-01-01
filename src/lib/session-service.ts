@@ -8,6 +8,8 @@ import type {
 } from "@/lib/types";
 import { mapTableSession } from "@/lib/types";
 import { normalizePhoneE164 } from "@/lib/phone";
+import { tryProtectPhoneForCheckout } from "@/lib/phone-crypto";
+import { hasHotelOptOutOrErasureTombstone } from "@/lib/customer-privacy";
 import { enqueueAndKickWhatsappBill } from "./whatsapp-outbox";
 import { deductInventoryForSession } from "./inventory-service";
 
@@ -183,7 +185,13 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
     // Update existing session with customer info if it wasn't provided yet
     const updates: any = { customer_count: currentSession.customer_count + 1 };
     if (customerName && !currentSession.customer_name) updates.customer_name = customerName;
-    if (normalizedPhone && !currentSession.customer_phone) updates.customer_phone = normalizedPhone;
+    if (normalizedPhone && !currentSession.customer_phone) {
+      updates.customer_phone = normalizedPhone;
+      const protectedPhone = tryProtectPhoneForCheckout(normalizedPhone);
+      if (protectedPhone.ok) {
+        updates.customer_phone_hash = protectedPhone.phoneHash;
+      }
+    }
     
     // Apply loyalty discount if not already set and normalizedPhone exists
     if (normalizedPhone && (!currentSession.discount_percent || Number(currentSession.discount_percent) === 0)) {
@@ -239,6 +247,10 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
       assignedOrderNumber = orderNumResult || 1;
     }
 
+    const protectedNewSessionPhone = normalizedPhone
+      ? tryProtectPhoneForCheckout(normalizedPhone)
+      : null;
+
     const { data: newSession, error: sessionError } = await sb
       .from("table_sessions")
       .insert({ 
@@ -256,6 +268,7 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
         discount_amount: 0,
         customer_name: customerName || null,
         customer_phone: normalizedPhone || null,
+        customer_phone_hash: protectedNewSessionPhone?.ok ? protectedNewSessionPhone.phoneHash : null,
         discount_percent: discountPercent
       })
       .select("*")
@@ -416,13 +429,21 @@ export async function initiateCheckout(sessionId: string, preVerifiedSession?: T
 
   const normalizedPhoneParam =
     customerPhone === undefined ? undefined : normalizePhoneE164(customerPhone);
+  const protectedCheckoutPhone = normalizedPhoneParam
+    ? tryProtectPhoneForCheckout(normalizedPhoneParam)
+    : null;
 
   const { data: updated, error: updateErr } = await sb
     .from("table_sessions")
     .update({ 
       status: "checkout_initiated",
       checkout_initiated_at: new Date().toISOString(),
-      ...(normalizedPhoneParam ? { customer_phone: normalizedPhoneParam } : {})
+      ...(normalizedPhoneParam
+        ? {
+            customer_phone: normalizedPhoneParam,
+            ...(protectedCheckoutPhone?.ok ? { customer_phone_hash: protectedCheckoutPhone.phoneHash } : {}),
+          }
+        : {})
     })
     .eq("id", sessionId)
     .eq("status", "open")
@@ -523,11 +544,16 @@ export async function markAsPaid(
 
   const now = new Date().toISOString();
   
+  const shouldEraseOnClose = Boolean(session.erase_phone_on_close);
   const updatePayload: any = { status: "closed", payment_method: paymentMethod, closed_at: now, end_time: now };
-  if (customerPhone !== undefined) {
+  if (!shouldEraseOnClose && customerPhone !== undefined) {
     const normalizedPaidPhone = normalizePhoneE164(customerPhone);
     if (normalizedPaidPhone) {
       updatePayload.customer_phone = normalizedPaidPhone;
+      const protectedPaidPhone = tryProtectPhoneForCheckout(normalizedPaidPhone);
+      if (protectedPaidPhone.ok) {
+        updatePayload.customer_phone_hash = protectedPaidPhone.phoneHash;
+      }
     }
   }
   if (onlinePayment) {
@@ -575,8 +601,8 @@ export async function markAsPaid(
     deductInventoryForSession(hotel.id, items).catch(e => console.error("Inventory deduction failed:", e));
   }
 
-  // Process Loyalty Points
-  const finalPhone = closed.customer_phone || session.customer_phone;
+  // Process Loyalty Points & WhatsApp bill (skipped if session was flagged erase_phone_on_close)
+  const finalPhone = shouldEraseOnClose ? null : (closed.customer_phone || session.customer_phone);
   if (finalPhone) {
     await processLoyaltyOnCheckout(session.hotel_id, finalPhone, Number(session.discount_percent || 0), Number(closed.total || 0));
   }
@@ -800,6 +826,11 @@ export async function createStandaloneSession(
   const { data: orderNumber, error: rpcError } = await sb.rpc("generate_daily_order_number", { p_hotel_id: hotelId });
   if (rpcError || !orderNumber) throw new Error(rpcError?.message || "Failed to generate order number");
 
+  const standalonePhone = normalizePhoneE164(details?.customerPhone) || null;
+  const protectedStandalonePhone = standalonePhone
+    ? tryProtectPhoneForCheckout(standalonePhone)
+    : null;
+
   const { data: newSession, error: createError } = await sb.from("table_sessions").insert({
     hotel_id: hotelId,
     table_id: null,
@@ -813,7 +844,8 @@ export async function createStandaloneSession(
     order_number: orderNumber,
     order_type: orderType,
     customer_name: details?.customerName || null,
-    customer_phone: normalizePhoneE164(details?.customerPhone) || null,
+    customer_phone: standalonePhone,
+    customer_phone_hash: protectedStandalonePhone?.ok ? protectedStandalonePhone.phoneHash : null,
     customer_address: details?.customerAddress || null,
     delivery_partner_name: details?.deliveryPartnerName || null,
     external_order_id: externalOrderId,
@@ -905,31 +937,64 @@ export async function assignOrderNumber(sessionId: string) {
   return orderNumber;
 }
 
-/** Loyalty Helper Functions */
+/** Loyalty & Customer CRM Helpers (dual-read/write, non-blocking on missing crypto config) */
 
-async function calculateLoyaltyDiscount(hotelId: string, phone: string): Promise<number> {
-  const normalized = normalizePhoneE164(phone);
-  if (!normalized) return 0;
+async function findActiveCustomerByPhone(
+  sb: any,
+  hotelId: string,
+  normalizedE164: string,
+  phoneHash: string | null
+) {
+  if (phoneHash) {
+    const { data: byHash } = await sb
+      .from("customers")
+      .select("*")
+      .eq("hotel_id", hotelId)
+      .eq("phone_hash", phoneHash)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (byHash) return byHash;
+  }
 
-  const sb = admin();
-  const { data: customer } = await sb
+  const { data: byLegacyPhone } = await sb
     .from("customers")
     .select("*")
     .eq("hotel_id", hotelId)
-    .eq("phone", normalized)
+    .eq("phone", normalizedE164)
+    .is("deleted_at", null)
     .maybeSingle();
+  return byLegacyPhone || null;
+}
 
-  if (!customer) return 0;
+async function calculateLoyaltyDiscount(hotelId: string, phone: string): Promise<number> {
+  try {
+    const normalized = normalizePhoneE164(phone);
+    if (!normalized) return 0;
 
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
-  let currentMonthlyVisits = customer.monthly_visits || 0;
-  if (customer.current_month !== currentMonthStr) {
-    currentMonthlyVisits = 0;
+    const protectedPhone = tryProtectPhoneForCheckout(normalized);
+    const sb = admin();
+    const customer = await findActiveCustomerByPhone(
+      sb,
+      hotelId,
+      normalized,
+      protectedPhone.ok ? protectedPhone.phoneHash : null
+    );
+
+    if (!customer) return 0;
+
+    const currentMonthStr = new Date().toISOString().slice(0, 7);
+    let currentMonthlyVisits = customer.monthly_visits || 0;
+    if (customer.current_month !== currentMonthStr) {
+      currentMonthlyVisits = 0;
+    }
+
+    if (currentMonthlyVisits >= 10) return 20; // 20% VIP
+    if (customer.cycle_visits >= 1) return 5; // 5% Repeating
+    return 0;
+  } catch (err) {
+    console.error("[loyalty] calculateLoyaltyDiscount error:", err);
+    return 0;
   }
-
-  if (currentMonthlyVisits >= 10) return 20; // 20% VIP
-  if (customer.cycle_visits >= 1) return 5; // 5% Repeating
-  return 0;
 }
 
 export async function processLoyaltyOnCheckout(
@@ -939,64 +1004,88 @@ export async function processLoyaltyOnCheckout(
   totalSpent: number,
   sbOverride?: any
 ) {
-  const normalized = normalizePhoneE164(phone);
-  if (!normalized) return;
+  try {
+    const protectedPhone = tryProtectPhoneForCheckout(phone);
+    if (!protectedPhone.ok) {
+      // Never fail checkout/table release if phone encryption secrets are not configured
+      return;
+    }
 
-  const sb = sbOverride ?? admin();
-  const { data: customer } = await sb
-    .from("customers")
-    .select("*")
-    .eq("hotel_id", hotelId)
-    .eq("phone", normalized)
-    .maybeSingle();
+    const sb = sbOverride ?? admin();
+    const customer = await findActiveCustomerByPhone(
+      sb,
+      hotelId,
+      protectedPhone.normalizedE164,
+      protectedPhone.phoneHash
+    );
 
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
+    const currentMonthStr = new Date().toISOString().slice(0, 7);
 
-  if (!customer) {
-    // New customer — normalized phone, opt-in always false by default
-    await sb.from("customers").insert({
-      hotel_id: hotelId,
-      phone: normalized,
-      name: null,
-      cycle_visits: 1,
-      monthly_visits: 1,
+    if (!customer) {
+      // Do not recreate CRM contact rows when permanently erased or opted out via tombstone
+      const blocked = await hasHotelOptOutOrErasureTombstone(
+        sb,
+        hotelId,
+        protectedPhone.phoneHash
+      ).catch(() => false);
+      if (blocked) {
+        return;
+      }
+
+      // Dual-write legacy phone alongside encrypted/hashed fields during Phase 1
+      await sb.from("customers").insert({
+        hotel_id: hotelId,
+        phone: protectedPhone.normalizedE164,
+        phone_enc: protectedPhone.phoneEnc,
+        phone_hash: protectedPhone.phoneHash,
+        phone_last4: protectedPhone.phoneLast4,
+        name: null,
+        cycle_visits: 1,
+        monthly_visits: 1,
+        current_month: currentMonthStr,
+        total_visits: 1,
+        total_spent: totalSpent
+      });
+      return;
+    }
+
+    let newMonthlyVisits = customer.monthly_visits || 0;
+    if (customer.current_month !== currentMonthStr) {
+      newMonthlyVisits = 0;
+    }
+    newMonthlyVisits += 1;
+
+    let newCycleVisits = customer.cycle_visits + 1;
+
+    // [M-4 FIX] Changed > 10 to >= 10 to match the discount threshold in calculateLoyaltyDiscount.
+    // Previously, customers who hit exactly 10 visits got the 20% discount but the cycle
+    // never reset, so they received 20% off indefinitely.
+    if (discountApplied === 20 && newMonthlyVisits >= 10) {
+      newMonthlyVisits = 0; // Reset VIP cycle after claim
+    } else if (discountApplied === 5) {
+      newCycleVisits = 0; // Reset normal cycle
+    }
+
+    await sb.from("customers").update({
+      phone: protectedPhone.normalizedE164,
+      phone_enc: protectedPhone.phoneEnc,
+      phone_hash: protectedPhone.phoneHash,
+      phone_last4: protectedPhone.phoneLast4,
+      cycle_visits: newCycleVisits,
+      monthly_visits: newMonthlyVisits,
       current_month: currentMonthStr,
-      total_visits: 1,
-      total_spent: totalSpent
-    });
-    return;
+      total_visits: customer.total_visits + 1,
+      total_spent: Number(customer.total_spent || 0) + totalSpent,
+      last_visit_date: new Date().toISOString()
+    }).eq("id", customer.id);
+  } catch (err) {
+    console.error("[loyalty] processLoyaltyOnCheckout error (non-blocking):", err);
   }
-
-  let newMonthlyVisits = customer.monthly_visits || 0;
-  if (customer.current_month !== currentMonthStr) {
-    newMonthlyVisits = 0;
-  }
-  newMonthlyVisits += 1;
-
-  let newCycleVisits = customer.cycle_visits + 1;
-
-  // [M-4 FIX] Changed > 10 to >= 10 to match the discount threshold in calculateLoyaltyDiscount.
-  // Previously, customers who hit exactly 10 visits got the 20% discount but the cycle
-  // never reset, so they received 20% off indefinitely.
-  if (discountApplied === 20 && newMonthlyVisits >= 10) {
-    newMonthlyVisits = 0; // Reset VIP cycle after claim
-  } else if (discountApplied === 5) {
-    newCycleVisits = 0; // Reset normal cycle
-  }
-
-  await sb.from("customers").update({
-    cycle_visits: newCycleVisits,
-    monthly_visits: newMonthlyVisits,
-    current_month: currentMonthStr,
-    total_visits: customer.total_visits + 1,
-    total_spent: Number(customer.total_spent || 0) + totalSpent,
-    last_visit_date: new Date().toISOString()
-  }).eq("id", customer.id);
 }
 
 /**
  * Records explicit promotional WhatsApp opt-in for a normalized `(hotelId, e164Phone)`.
- * Never overwrites a permanent opt-out (`whatsapp_opt_out = true`).
+ * Never overwrites a permanent opt-out (`whatsapp_opt_out = true`) or opt-out/erasure tombstone.
  */
 export async function recordCustomerWhatsappOptIn(
   input: {
@@ -1007,52 +1096,78 @@ export async function recordCustomerWhatsappOptIn(
   },
   sbOverride?: any
 ): Promise<{ recorded: boolean; optedOutBlocked?: boolean }> {
-  const normalized = normalizePhoneE164(input.phoneNumber);
-  if (!normalized || !input.hotelId) {
+  try {
+    if (!input.hotelId || !input.phoneNumber) {
+      return { recorded: false };
+    }
+    const protectedPhone = tryProtectPhoneForCheckout(input.phoneNumber);
+    if (!protectedPhone.ok) {
+      return { recorded: false };
+    }
+
+    const sb = sbOverride ?? admin();
+    const tombstoneBlocked = await hasHotelOptOutOrErasureTombstone(
+      sb,
+      input.hotelId,
+      protectedPhone.phoneHash
+    ).catch(() => false);
+
+    if (tombstoneBlocked) {
+      return { recorded: false, optedOutBlocked: true };
+    }
+
+    const existing = await findActiveCustomerByPhone(
+      sb,
+      input.hotelId,
+      protectedPhone.normalizedE164,
+      protectedPhone.phoneHash
+    );
+
+    if (existing?.whatsapp_opt_out) {
+      return { recorded: false, optedOutBlocked: true };
+    }
+
+    const nowIso = new Date().toISOString();
+    if (existing?.id) {
+      await sb
+        .from("customers")
+        .update({
+          phone: protectedPhone.normalizedE164,
+          phone_enc: protectedPhone.phoneEnc,
+          phone_hash: protectedPhone.phoneHash,
+          phone_last4: protectedPhone.phoneLast4,
+          whatsapp_opt_in: true,
+          whatsapp_opt_in_at: nowIso,
+          whatsapp_opt_in_source: input.source,
+          ...(input.customerName && !existing.name ? { name: input.customerName.trim() } : {}),
+        })
+        .eq("id", existing.id);
+      return { recorded: true };
+    }
+
+    await sb.from("customers").insert({
+      hotel_id: input.hotelId,
+      phone: protectedPhone.normalizedE164,
+      phone_enc: protectedPhone.phoneEnc,
+      phone_hash: protectedPhone.phoneHash,
+      phone_last4: protectedPhone.phoneLast4,
+      source: input.source === "staff" ? "pos" : input.source,
+      name: input.customerName ? input.customerName.trim() : null,
+      cycle_visits: 0,
+      monthly_visits: 0,
+      current_month: nowIso.slice(0, 7),
+      total_visits: 0,
+      total_spent: 0,
+      whatsapp_opt_in: true,
+      whatsapp_opt_in_at: nowIso,
+      whatsapp_opt_in_source: input.source,
+      whatsapp_opt_out: false,
+    });
+
+    return { recorded: true };
+  } catch (err) {
+    console.error("[loyalty] recordCustomerWhatsappOptIn error (non-blocking):", err);
     return { recorded: false };
   }
-
-  const sb = sbOverride ?? admin();
-  const { data: existing } = await sb
-    .from("customers")
-    .select("id, whatsapp_opt_out, name")
-    .eq("hotel_id", input.hotelId)
-    .eq("phone", normalized)
-    .maybeSingle();
-
-  if (existing?.whatsapp_opt_out) {
-    return { recorded: false, optedOutBlocked: true };
-  }
-
-  const nowIso = new Date().toISOString();
-  if (existing?.id) {
-    await sb
-      .from("customers")
-      .update({
-        whatsapp_opt_in: true,
-        whatsapp_opt_in_at: nowIso,
-        whatsapp_opt_in_source: input.source,
-        ...(input.customerName && !existing.name ? { name: input.customerName.trim() } : {}),
-      })
-      .eq("id", existing.id);
-    return { recorded: true };
-  }
-
-  await sb.from("customers").insert({
-    hotel_id: input.hotelId,
-    phone: normalized,
-    name: input.customerName ? input.customerName.trim() : null,
-    cycle_visits: 0,
-    monthly_visits: 0,
-    current_month: nowIso.slice(0, 7),
-    total_visits: 0,
-    total_spent: 0,
-    whatsapp_opt_in: true,
-    whatsapp_opt_in_at: nowIso,
-    whatsapp_opt_in_source: input.source,
-    whatsapp_opt_out: false,
-  });
-
-  return { recorded: true };
 }
 

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { formatINR } from "@/lib/utils";
 import { ClientDate } from "@/components/ui/client-date";
+import { ErasureRequestsPanel } from "@/components/admin/erasure-requests-panel";
 import {
   Building2,
   IndianRupee,
@@ -845,6 +846,8 @@ export default function AdminPage() {
           </table>
         </div>
       </div>
+
+      <ErasureRequestsPanel />
 
       <div className="mt-12 space-y-6">
         <div className="flex items-center gap-2">
