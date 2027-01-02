@@ -80,17 +80,19 @@ export async function recalculateSessionTotals(
 
     let query = sb
       .from("table_sessions")
-      .update({ 
-        subtotal, 
+      .update({
+        subtotal,
         discount_percent: discountPercent,
         coupon_code: couponCode,
-        discount_amount: discountAmount, 
-        tax_amount: taxAmount, 
-        total 
+        discount_amount: discountAmount,
+        tax_amount: taxAmount,
+        total,
       })
       .eq("id", sessionId);
 
-    if (sessionData.subtotal === null) {
+    if (typeof (sessionData as any).version === "number") {
+      query = query.eq("version", (sessionData as any).version);
+    } else if (sessionData.subtotal === null) {
       query = query.is("subtotal", null);
     } else {
       query = query.eq("subtotal", sessionData.subtotal);
@@ -182,8 +184,9 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
     if (currentSession.status === "checkout_initiated" || currentSession.status === "bill_printed") {
       return { error: "checkout" as const, session: mapTableSession(currentSession, currentSession.items), hotel, table };
     }
-    // Update existing session with customer info if it wasn't provided yet
-    const updates: any = { customer_count: currentSession.customer_count + 1 };
+    // Count each session strictly once (do not increment customer_count on repeat calls).
+    // Apply metadata/loyalty updates with optimistic CAS on version & open status.
+    const updates: any = {};
     if (customerName && !currentSession.customer_name) updates.customer_name = customerName;
     if (normalizedPhone && !currentSession.customer_phone) {
       updates.customer_phone = normalizedPhone;
@@ -200,12 +203,28 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
         updates.discount_percent = discount;
       }
     }
-    
-    await sb.from("table_sessions").update(updates).eq("id", currentSession.id);
-    
-    if (updates.customer_name) currentSession.customer_name = customerName;
-    if (updates.customer_phone) currentSession.customer_phone = normalizedPhone;
-    if (updates.discount_percent) currentSession.discount_percent = updates.discount_percent;
+
+    if (Object.keys(updates).length > 0) {
+      let updQuery = sb
+        .from("table_sessions")
+        .update(updates)
+        .eq("id", currentSession.id)
+        .eq("status", "open");
+      if (typeof currentSession.version === "number") {
+        updQuery = updQuery.eq("version", currentSession.version);
+      }
+      const { data: updatedSess } = await updQuery.select("*").maybeSingle<TableSession>();
+      if (updatedSess) {
+        Object.assign(currentSession, updatedSess);
+      } else {
+        const { data: latestSess } = await sb
+          .from("table_sessions")
+          .select("*")
+          .eq("id", currentSession.id)
+          .maybeSingle<TableSession>();
+        if (latestSess) Object.assign(currentSession, latestSess);
+      }
+    }
     
     return { session: mapTableSession(currentSession, currentSession.items), hotel, table, created: false };
   }
@@ -241,12 +260,6 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
 
     const isVirtualTakeaway = tableNumber >= 900000;
 
-    let assignedOrderNumber = null;
-    if (isVirtualTakeaway) {
-      const { data: orderNumResult } = await sb.rpc("generate_daily_order_number", { p_hotel_id: hotelId });
-      assignedOrderNumber = orderNumResult || 1;
-    }
-
     const protectedNewSessionPhone = normalizedPhone
       ? tryProtectPhoneForCheckout(normalizedPhone)
       : null;
@@ -260,7 +273,7 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
         table_number: tableNumber, 
         status: "open", 
         order_type: isVirtualTakeaway ? "takeaway" : "dine_in",
-        order_number: assignedOrderNumber,
+        order_number: null,
         customer_count: 1,
         subtotal: 0,
         tax_amount: 0,
@@ -275,8 +288,14 @@ export async function getOrCreateOpenSession(hotelId: string, tableNumber: numbe
       .single<TableSession>();
 
     if (newSession) {
-      if (!isVirtualTakeaway) {
-        sb.from("restaurant_tables").update({ current_session_id: newSession.id }).eq("id", table.id).then(() => {});
+      if (isVirtualTakeaway) {
+        newSession.order_number = await assignOrderNumber(newSession.id);
+      } else {
+        await sb
+          .from("restaurant_tables")
+          .update({ current_session_id: newSession.id })
+          .eq("id", table.id)
+          .is("current_session_id", null);
       }
       return { session: mapTableSession(newSession, []), hotel, table, created: true };
     }
@@ -604,7 +623,14 @@ export async function markAsPaid(
   // Process Loyalty Points & WhatsApp bill (skipped if session was flagged erase_phone_on_close)
   const finalPhone = shouldEraseOnClose ? null : (closed.customer_phone || session.customer_phone);
   if (finalPhone) {
-    await processLoyaltyOnCheckout(session.hotel_id, finalPhone, Number(session.discount_percent || 0), Number(closed.total || 0));
+    await processLoyaltyOnCheckout(
+      session.hotel_id,
+      finalPhone,
+      Number(session.discount_percent || 0),
+      Number(closed.total || 0),
+      sb,
+      closed.id
+    );
   }
 
   // Enqueue WhatsApp bill via transactional outbox (strictly 1 per session, non-blocking)
@@ -823,14 +849,12 @@ export async function createStandaloneSession(
     return { error: "paused" as const, hotel };
   }
 
-  const { data: orderNumber, error: rpcError } = await sb.rpc("generate_daily_order_number", { p_hotel_id: hotelId });
-  if (rpcError || !orderNumber) throw new Error(rpcError?.message || "Failed to generate order number");
-
   const standalonePhone = normalizePhoneE164(details?.customerPhone) || null;
   const protectedStandalonePhone = standalonePhone
     ? tryProtectPhoneForCheckout(standalonePhone)
     : null;
 
+  // Win row INSERT before assigning daily order number so duplicate external_order_id never skips numbers
   const { data: newSession, error: createError } = await sb.from("table_sessions").insert({
     hotel_id: hotelId,
     table_id: null,
@@ -841,7 +865,7 @@ export async function createStandaloneSession(
     total: 0,
     discount_amount: 0,
     customer_count: 1,
-    order_number: orderNumber,
+    order_number: null,
     order_type: orderType,
     customer_name: details?.customerName || null,
     customer_phone: standalonePhone,
@@ -865,6 +889,8 @@ export async function createStandaloneSession(
   if (createError || !newSession) {
     throw new Error(createError?.message || "Failed to create session");
   }
+
+  newSession.order_number = await assignOrderNumber(newSession.id);
 
   return { session: mapTableSession(newSession as TableSession, []), hotel, created: true };
 }
@@ -900,41 +926,14 @@ export async function confirmQuickServiceOrder(sessionId: string, paymentMethod:
 
 export async function assignOrderNumber(sessionId: string) {
   const sb = admin();
-  
-  // Get session details to find hotel_id and check if it already has an order_number
-  const { data: session, error } = await sb.from("table_sessions").select("hotel_id, order_number").eq("id", sessionId).single();
-  if (error || !session) throw new Error("Session not found");
-  
-  if (session.order_number !== null) {
-    // Already has an order number, do nothing
-    return session.order_number;
+  const { data: orderNumber, error: rpcError } = await sb.rpc(
+    "assign_session_order_number_atomic",
+    { p_session_id: sessionId }
+  );
+  if (rpcError || orderNumber === null || orderNumber === undefined) {
+    throw new Error("Failed to assign order number: " + (rpcError?.message || "unknown error"));
   }
-  
-  // Call the RPC to get the daily order number
-  const { data: orderNumber, error: rpcError } = await sb.rpc("generate_daily_order_number", { p_hotel_id: session.hotel_id });
-  if (rpcError || orderNumber === null) throw new Error("Failed to generate order number: " + rpcError?.message);
-  
-  // Try to assign it only if it's still null (prevents race condition overwrites)
-  const { data: updated, error: updateErr } = await sb
-    .from("table_sessions")
-    .update({ order_number: orderNumber })
-    .eq("id", sessionId)
-    .is("order_number", null)
-    .select("order_number")
-    .maybeSingle();
-    
-  if (updateErr) throw new Error("Failed to assign order number");
-  
-  if (!updated) {
-    // Another request beat us to it and set the order number!
-    // Fetch the existing order number and return it.
-    const { data: existing } = await sb.from("table_sessions").select("order_number").eq("id", sessionId).single();
-    if (existing && existing.order_number !== null) {
-      return existing.order_number;
-    }
-  }
-  
-  return orderNumber;
+  return Number(orderNumber);
 }
 
 /** Loyalty & Customer CRM Helpers (dual-read/write, non-blocking on missing crypto config) */
@@ -1006,7 +1005,8 @@ export async function processLoyaltyOnCheckout(
   phone: string,
   discountApplied: number,
   totalSpent: number,
-  sbOverride?: any
+  sbOverride?: any,
+  sessionId?: string
 ) {
   try {
     const protectedPhone = tryProtectPhoneForCheckout(phone);
@@ -1016,14 +1016,32 @@ export async function processLoyaltyOnCheckout(
     }
 
     const sb = sbOverride ?? admin();
+    const currentMonthStr = new Date().toISOString().slice(0, 7);
+
+    if (sessionId && typeof sb?.rpc === "function") {
+      const { error: rpcErr } = await sb.rpc("process_loyalty_checkout_atomic", {
+        p_session_id: sessionId,
+        p_hotel_id: hotelId,
+        p_phone: protectedPhone.normalizedE164,
+        p_phone_enc: protectedPhone.phoneEnc,
+        p_phone_hash: protectedPhone.phoneHash,
+        p_phone_last4: protectedPhone.phoneLast4,
+        p_discount_applied: discountApplied,
+        p_total_spent: totalSpent,
+        p_current_month: currentMonthStr,
+      });
+      if (rpcErr) {
+        console.error("[loyalty] process_loyalty_checkout_atomic error:", rpcErr);
+      }
+      return;
+    }
+
     const customer = await findActiveCustomerByPhone(
       sb,
       hotelId,
       protectedPhone.normalizedE164,
       protectedPhone.phoneHash
     );
-
-    const currentMonthStr = new Date().toISOString().slice(0, 7);
 
     if (!customer) {
       // Do not recreate CRM contact rows when permanently erased or opted out via tombstone

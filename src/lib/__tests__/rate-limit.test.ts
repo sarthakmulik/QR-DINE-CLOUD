@@ -318,14 +318,16 @@ test("5. Migration grants service_role access to every RPC the app invokes", () 
   assert.deepEqual(
     Array.from(rpcNames).sort(),
     [
+      "apply_session_coupon_atomic",
+      "assign_session_order_number_atomic",
       "atomic_decrement_inventory",
       "claim_promotion_weekly_slot",
       "claim_whatsapp_outbox",
       "cleanup_old_order_submissions",
       "consume_rate_limit",
       "erase_customer_everywhere",
-      "generate_daily_order_number",
       "mark_whatsapp_outbox_dispatch_started",
+      "process_loyalty_checkout_atomic",
       "record_login_failure_atomic",
       "recover_stale_whatsapp_outbox",
       "submit_dine_order_idempotent",
@@ -341,11 +343,14 @@ test("5. Migration grants service_role access to every RPC the app invokes", () 
     .join("\n");
 
   for (const rpc of [
+    "apply_session_coupon_atomic",
+    "assign_session_order_number_atomic",
     "claim_promotion_weekly_slot",
     "claim_whatsapp_outbox",
     "cleanup_old_order_submissions",
     "erase_customer_everywhere",
     "mark_whatsapp_outbox_dispatch_started",
+    "process_loyalty_checkout_atomic",
     "recover_stale_whatsapp_outbox",
     "submit_dine_order_idempotent",
     "submit_quick_service_order_idempotent",

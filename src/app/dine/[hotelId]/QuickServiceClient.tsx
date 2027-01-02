@@ -115,6 +115,7 @@ export default function QuickServiceClient({
   const [isVerifying, setIsVerifying] = useState(false);
   const confirmOrderRef = useRef(false);
   const pendingOrderKeyRef = useRef<PendingIdempotencyEntry | null>(null);
+  const paymentInFlightRef = useRef(false);
   const [showPayment, setShowPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "UPI" | "Card" | null>(null);
   const [qsCustomerName, setQsCustomerName] = useState("");
@@ -385,6 +386,8 @@ export default function QuickServiceClient({
   const hasItems = filteredCategories.some(c => c.items.length > 0);
 
   async function triggerOnlinePayment(sessionToPay: TableSession) {
+    if (paymentInFlightRef.current) return;
+    paymentInFlightRef.current = true;
     setIsProcessing(true);
     try {
       const initRes = await fetch(`/api/quick-service/${hotelId}/order/${sessionToPay.id}/initiate-payment`, {
@@ -395,6 +398,7 @@ export default function QuickServiceClient({
       if (!initRes.ok) {
         showUiError(initData.error || "Failed to initiate payment");
         // Reset processing since there's nothing more to do
+        paymentInFlightRef.current = false;
         setIsProcessing(false);
       } else {
         const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -427,6 +431,7 @@ export default function QuickServiceClient({
             order_id: initData.order_id,
             handler: async function (response: any) {
               // Payment done - reset isProcessing, show verifying spinner
+              paymentInFlightRef.current = false;
               setIsProcessing(false);
               setIsVerifying(true);
               try {
@@ -469,6 +474,7 @@ export default function QuickServiceClient({
               // Previously the finally block ran immediately after rzp.open(),
               // hiding the "Connecting..." spinner while the modal was still visible.
               ondismiss: function () {
+                paymentInFlightRef.current = false;
                 setIsProcessing(false);
               }
             }
@@ -480,6 +486,7 @@ export default function QuickServiceClient({
 
           const rzp = new (window as any).Razorpay(options);
           rzp.on("payment.failed", function (response: any) {
+            paymentInFlightRef.current = false;
             setIsProcessing(false);
             showUiError(response.error.description || "Payment failed!");
           });
@@ -488,6 +495,7 @@ export default function QuickServiceClient({
           rzp.open();
           return; // <- prevent the finally block from resetting isProcessing too early
           } else if (initData.gateway === "phonepe") {
+            paymentInFlightRef.current = false;
             if (initData.native_upi) {
               setNativePaymentData({ qr_data: initData.qr_data, sessionId: sessionToPay.id, gateway: initData.gateway });
               if (isMobile) {
@@ -502,9 +510,11 @@ export default function QuickServiceClient({
       } catch (err) {
       console.error(err);
       showUiError("Payment gateway error. Please try again.");
+      paymentInFlightRef.current = false;
       setIsProcessing(false);
     }
     // Only reaches here for non-Razorpay / non-PhonePe paths
+    paymentInFlightRef.current = false;
     setIsProcessing(false);
   }
 

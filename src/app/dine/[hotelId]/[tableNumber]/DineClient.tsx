@@ -901,6 +901,7 @@ export default function DineClient({
   const [isValidatingCoupon, setIsValidatingCoupon] = useState(false);
   const placingOrderRef = useRef(false);
   const pendingOrderKeyRef = useRef<PendingIdempotencyEntry | null>(null);
+  const paymentInFlightRef = useRef(false);
 
   const [countdown, setCountdown] = useState(5);
   const [startCountdown, setStartCountdown] = useState(false);
@@ -2085,7 +2086,9 @@ export default function DineClient({
 
   async function triggerOnlinePayment() {
     if (state.type !== "checkout") return;
-    
+    if (paymentInFlightRef.current || isProcessingPayment || isVerifyingPayment) return;
+
+    paymentInFlightRef.current = true;
     setIsProcessingPayment(true);
     try {
       const initRes = await fetch(`/api/dine/${hotelId}/${tableNumber}/initiate-payment`, {
@@ -2101,6 +2104,7 @@ export default function DineClient({
       
       if (!initRes.ok) {
         showToast(initData.error || "Failed to initiate payment", "error");
+        paymentInFlightRef.current = false;
         setIsProcessingPayment(false);
         return;
       }
@@ -2133,6 +2137,7 @@ export default function DineClient({
           image: state.hotelLogo || undefined,
           order_id: initData.order_id,
           handler: async function (response: any) {
+            paymentInFlightRef.current = false;
             setIsProcessingPayment(false);
             setIsVerifyingPayment(true);
             try {
@@ -2169,6 +2174,7 @@ export default function DineClient({
           },
           modal: {
             ondismiss: function() {
+              paymentInFlightRef.current = false;
               setIsProcessingPayment(false);
             }
           }
@@ -2180,11 +2186,13 @@ export default function DineClient({
 
         const rzp = new (window as any).Razorpay(options);
         rzp.on("payment.failed", function (response: any) {
+          paymentInFlightRef.current = false;
           setIsProcessingPayment(false);
           showToast(response.error.description || "Payment failed", "error");
         });
         rzp.open();
       } else if (initData.gateway === "phonepe") {
+        paymentInFlightRef.current = false;
         if (initData.native_upi) {
           setNativePaymentData({ qr_data: initData.qr_data, sessionId: initData.sessionId, gateway: initData.gateway });
           if (isMobile) {
@@ -2193,8 +2201,12 @@ export default function DineClient({
         } else {
           window.location.href = initData.redirect_url;
         }
+      } else {
+        paymentInFlightRef.current = false;
+        setIsProcessingPayment(false);
       }
     } catch (err: any) {
+      paymentInFlightRef.current = false;
       setIsProcessingPayment(false);
       showToast(err.message || "Failed to initiate payment", "error");
     }

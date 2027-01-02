@@ -50,24 +50,24 @@ export async function POST(
       return NextResponse.json({ error: "Order is not awaiting payment" }, { status: 400 });
     }
 
-    const orderNumber = await assignOrderNumber(sessionId);
-    
-    // Accept payment -> send to kitchen queue
+    // Win conditional status update BEFORE assigning order_number so races never skip daily sequence numbers
     const { data: updated, error: updateErr } = await sb
       .from("table_sessions")
       .update({ status: "open" })
       .eq("id", sessionId)
       .eq("hotel_id", hotelId)
       .eq("status", "payment_pending")
-      .select("id")
+      .select("id, order_number")
       .maybeSingle();
-      
+
     if (updateErr) {
       throw new Error(updateErr.message);
     }
     if (!updated) {
       return NextResponse.json({ error: "Order payment was already processed" }, { status: 409 });
     }
+
+    const orderNumber = updated.order_number ?? (await assignOrderNumber(sessionId));
 
     if (session.customer_phone) {
       enqueueAndKickWhatsappBill({
