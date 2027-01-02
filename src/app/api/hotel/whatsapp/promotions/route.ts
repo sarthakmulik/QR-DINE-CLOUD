@@ -135,6 +135,7 @@ export async function POST(req: NextRequest) {
       audience,
       scheduledFor: body?.scheduledFor ? String(body.scheduledFor) : null,
       createdBy: user.id,
+      idempotencyKey: body?.idempotencyKey ? String(body.idempotencyKey) : null,
     });
 
     return NextResponse.json({ ok: true, ...result });

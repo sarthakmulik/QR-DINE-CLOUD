@@ -297,6 +297,7 @@ export async function createWhatsappPromotionCampaign(
     audience: PromotionAudience;
     scheduledFor?: string | null;
     createdBy?: string | null;
+    idempotencyKey?: string | null;
   },
   deps?: WhatsappOutboxDeps & { nowDate?: () => Date }
 ) {
@@ -400,6 +401,31 @@ export async function createWhatsappPromotionCampaign(
     );
   }
 
+  const cleanIdempotencyKey =
+    typeof input.idempotencyKey === "string" && input.idempotencyKey.trim()
+      ? input.idempotencyKey.trim().slice(0, 128)
+      : null;
+
+  if (cleanIdempotencyKey) {
+    const { data: existingPromo } = await sb
+      .from("whatsapp_promotions")
+      .select("*")
+      .eq("hotel_id", hotel.id)
+      .eq("idempotency_key", cleanIdempotencyKey)
+      .maybeSingle();
+
+    if (existingPromo) {
+      return {
+        promotion: existingPromo,
+        queuedCount: Number(existingPromo.total_queued || 0),
+        weeklyCappedCount: 0,
+        scheduledFor: existingPromo.scheduled_for,
+        deferredOutsideIst: false,
+        deduplicated: true,
+      };
+    }
+  }
+
   const audienceSnap = await getPromotionAudienceSnapshot(
     sb,
     input.hotelId,
@@ -424,9 +450,30 @@ export async function createWhatsappPromotionCampaign(
       total_eligible: audienceSnap.eligibleCount,
       total_queued: audienceSnap.eligibleCount,
       created_by: input.createdBy ?? null,
+      ...(cleanIdempotencyKey ? { idempotency_key: cleanIdempotencyKey } : {}),
     })
     .select("*")
     .single();
+
+  if (promoErr && cleanIdempotencyKey && (promoErr.code === "23505" || String(promoErr.message || "").toLowerCase().includes("duplicate"))) {
+    const { data: existingPromo } = await sb
+      .from("whatsapp_promotions")
+      .select("*")
+      .eq("hotel_id", hotel.id)
+      .eq("idempotency_key", cleanIdempotencyKey)
+      .maybeSingle();
+
+    if (existingPromo) {
+      return {
+        promotion: existingPromo,
+        queuedCount: Number(existingPromo.total_queued || 0),
+        weeklyCappedCount: 0,
+        scheduledFor: existingPromo.scheduled_for,
+        deferredOutsideIst: false,
+        deduplicated: true,
+      };
+    }
+  }
 
   if (promoErr || !promo) {
     throw new Error(promoErr?.message || "Failed to create promotion campaign");

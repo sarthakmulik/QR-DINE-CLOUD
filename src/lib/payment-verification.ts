@@ -1122,15 +1122,8 @@ export async function initiateGatewayPayment(
       },
     });
 
-    await ensureInitiatedAttempt(sb, nowIso, {
-      hotelId: params.hotelId,
-      sessionId: session.id,
-      gateway: "razorpay",
-      gatewayOrderId: order.id,
-      expectedAmountPaise: totalPaise,
-    });
-
-    await sb
+    // CAS against the order ID, expected paise, and session total we read (replaces old order if bill changed)
+    let rzpCas = sb
       .from("table_sessions")
       .update({
         razorpay_order_id: order.id,
@@ -1138,7 +1131,89 @@ export async function initiateGatewayPayment(
         payment_started_at: nowIso,
       })
       .eq("id", session.id)
-      .eq("hotel_id", params.hotelId);
+      .eq("hotel_id", params.hotelId)
+      .is("verified_payment_id", null)
+      .eq("total", session.total);
+
+    rzpCas =
+      session.razorpay_order_id == null
+        ? rzpCas.is("razorpay_order_id", null)
+        : rzpCas.eq("razorpay_order_id", session.razorpay_order_id);
+
+    rzpCas =
+      session.expected_payment_amount_paise == null
+        ? rzpCas.is("expected_payment_amount_paise", null)
+        : rzpCas.eq("expected_payment_amount_paise", session.expected_payment_amount_paise);
+
+    const { data: casWon, error: casErr } = await rzpCas.select("id").maybeSingle();
+    if (casErr) {
+      throw casErr;
+    }
+
+    if (!casWon) {
+      const { data: latestSession } = await sb
+        .from("table_sessions")
+        .select("id, status, total, razorpay_order_id, expected_payment_amount_paise, verified_payment_id")
+        .eq("id", session.id)
+        .eq("hotel_id", params.hotelId)
+        .maybeSingle();
+
+      if (!latestSession) {
+        return { ok: false, status: 404, error: "Session not found" };
+      }
+
+      if (latestSession.verified_payment_id || latestSession.status === "closed") {
+        return {
+          ok: false,
+          status: 409,
+          already_paid: true,
+          error: "Payment has already been completed for this order.",
+        };
+      }
+
+      const latestTotalPaise = Math.round(Number(latestSession.total) * 100);
+      if (
+        latestSession.razorpay_order_id &&
+        latestTotalPaise === totalPaise &&
+        latestSession.expected_payment_amount_paise === latestTotalPaise
+      ) {
+        const winnerOrder = await d
+          .fetchRazorpayOrder(creds, latestSession.razorpay_order_id)
+          .catch(() => null);
+        if (winnerOrder && Number(winnerOrder.amount) === latestTotalPaise && winnerOrder.status !== "paid") {
+          await ensureInitiatedAttempt(sb, nowIso, {
+            hotelId: params.hotelId,
+            sessionId: session.id,
+            gateway: "razorpay",
+            gatewayOrderId: winnerOrder.id,
+            expectedAmountPaise: latestTotalPaise,
+          });
+          return {
+            ok: true,
+            gateway: "razorpay",
+            order_id: winnerOrder.id,
+            amount: Number(winnerOrder.amount),
+            key_id: creds.key_id,
+            hotel_name: hotel.name,
+            currency: winnerOrder.currency || "INR",
+          };
+        }
+      }
+
+      return {
+        ok: false,
+        status: 409,
+        error: "Your bill amount changed while preparing payment. Please tap Pay again.",
+      };
+    }
+
+    await ensureInitiatedAttempt(sb, nowIso, {
+      hotelId: params.hotelId,
+      sessionId: session.id,
+      gateway: "razorpay",
+      gatewayOrderId: order.id,
+      expectedAmountPaise: totalPaise,
+    });
 
     return {
       ok: true,
@@ -1229,15 +1304,8 @@ export async function initiateGatewayPayment(
       return { ok: false, status: 400, error: phonePeData?.message || "PhonePe API Error" };
     }
 
-    await ensureInitiatedAttempt(sb, nowIso, {
-      hotelId: params.hotelId,
-      sessionId: session.id,
-      gateway: "phonepe",
-      gatewayOrderId: transactionId,
-      expectedAmountPaise: totalPaise,
-    });
-
-    await sb
+    // CAS against transaction ID, expected paise, and session total so changed bills or parallel taps never return stale QRs
+    let peCas = sb
       .from("table_sessions")
       .update({
         phonepe_transaction_id: transactionId,
@@ -1245,7 +1313,56 @@ export async function initiateGatewayPayment(
         payment_started_at: nowIso,
       })
       .eq("id", session.id)
-      .eq("hotel_id", params.hotelId);
+      .eq("hotel_id", params.hotelId)
+      .is("verified_payment_id", null)
+      .eq("total", session.total);
+
+    peCas =
+      session.phonepe_transaction_id == null
+        ? peCas.is("phonepe_transaction_id", null)
+        : peCas.eq("phonepe_transaction_id", session.phonepe_transaction_id);
+
+    peCas =
+      session.expected_payment_amount_paise == null
+        ? peCas.is("expected_payment_amount_paise", null)
+        : peCas.eq("expected_payment_amount_paise", session.expected_payment_amount_paise);
+
+    const { data: peWon, error: peErr } = await peCas.select("id").maybeSingle();
+    if (peErr) {
+      throw peErr;
+    }
+
+    if (!peWon) {
+      const { data: latestSession } = await sb
+        .from("table_sessions")
+        .select("id, status, total, verified_payment_id")
+        .eq("id", session.id)
+        .eq("hotel_id", params.hotelId)
+        .maybeSingle();
+
+      if (latestSession?.verified_payment_id || latestSession?.status === "closed") {
+        return {
+          ok: false,
+          status: 409,
+          already_paid: true,
+          error: "Payment has already been completed for this order.",
+        };
+      }
+
+      return {
+        ok: false,
+        status: 409,
+        error: "Your bill total changed or another payment request is already open. Please tap Pay again.",
+      };
+    }
+
+    await ensureInitiatedAttempt(sb, nowIso, {
+      hotelId: params.hotelId,
+      sessionId: session.id,
+      gateway: "phonepe",
+      gatewayOrderId: transactionId,
+      expectedAmountPaise: totalPaise,
+    });
 
     return {
       ok: true,

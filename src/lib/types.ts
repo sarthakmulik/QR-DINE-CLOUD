@@ -145,6 +145,8 @@ export interface TableSession {
   delivery_partner_phone?: string | null;
   external_order_id?: string | null;
   // Internal server-only payment/cancellation metadata (never exposed by public mappers)
+  version?: number;
+  loyalty_processed_at?: string | null;
   razorpay_order_id?: string | null;
   phonepe_transaction_id?: string | null;
   expected_payment_amount_paise?: number | null;

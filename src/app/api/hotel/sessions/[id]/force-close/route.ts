@@ -98,12 +98,13 @@ export async function POST(
       return NextResponse.json({ error: "Order status changed before collection" }, { status: 409 });
     }
 
-    // Clear the table's current session pointer if attached to a table
+    // Clear the table's current session pointer only if it still points to this closed session
     if (session.table_id) {
       await sb
         .from("restaurant_tables")
         .update({ current_session_id: null })
-        .eq("id", session.table_id);
+        .eq("id", session.table_id)
+        .eq("current_session_id", id);
     }
 
     // Write to audit log

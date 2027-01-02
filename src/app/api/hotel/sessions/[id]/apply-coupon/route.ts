@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, requireHotelOwner } from "@/lib/auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isPlanFeatureError, requirePlanFeature } from "@/lib/plan-enforcement";
-import { recalculateSessionTotals } from "@/lib/session-service";
+import { mapTableSession } from "@/lib/types";
+import type { SessionItem, TableSession } from "@/lib/types";
 
 export async function POST(
   req: NextRequest,
@@ -12,75 +13,36 @@ export async function POST(
     const { hotelId } = await requireHotelOwner();
     const { id } = await params;
     const body = await req.json();
-    const { code } = body;
+    const trimmedCode = body?.code ? String(body.code).trim().toUpperCase() : "";
 
     const sb = createAdminClient();
-
-    // 1. Fetch active session
-    const { data: session } = await sb
-      .from("table_sessions")
-      .select("*")
-      .eq("id", id)
-      .eq("hotel_id", hotelId)
-      .maybeSingle();
-
-    if (!session) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    if (trimmedCode) {
+      await requirePlanFeature(sb, hotelId, "discount_coupons");
     }
 
-    if (session.status === "closed") {
-      return NextResponse.json({ error: "Session is already closed" }, { status: 400 });
+    const { data: rpcRows, error: rpcErr } = await sb.rpc("apply_session_coupon_atomic", {
+      p_session_id: id,
+      p_hotel_id: hotelId,
+      p_coupon_code: trimmedCode || null,
+    });
+
+    if (rpcErr) throw rpcErr;
+
+    const row = Array.isArray(rpcRows) ? rpcRows[0] : rpcRows;
+    if (!row) {
+      return NextResponse.json({ error: "Failed to apply coupon" }, { status: 500 });
     }
-    if (session.verified_payment_id || (session.paid_amount_paise ?? 0) > 0) {
+
+    if (row.outcome !== "ok") {
       return NextResponse.json(
-        { error: "Cannot change coupon after online payment has been recorded." },
-        { status: 409 }
+        { error: row.error_message || "Failed to apply coupon" },
+        { status: Number(row.http_status || 400) }
       );
     }
 
-    // 2. If code is provided, validate coupon
-    let discountPercent = 0;
-    let couponCode = null;
-
-    if (code) {
-      await requirePlanFeature(sb, hotelId, "discount_coupons");
-      const { data: coupon, error: couponErr } = await sb
-        .from("coupons")
-        .select("*")
-        .eq("hotel_id", hotelId)
-        .eq("code", String(code).trim().toUpperCase())
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (couponErr || !coupon) {
-        return NextResponse.json({ error: "Invalid or inactive coupon code." }, { status: 400 });
-      }
-
-      // Validate minimum bill against subtotal
-      if (Number(session.subtotal) < Number(coupon.min_bill)) {
-        return NextResponse.json({
-          error: `Coupon requires a minimum order value of ₹${coupon.min_bill}.`
-        }, { status: 400 });
-      }
-
-      discountPercent = Number(coupon.discount_percent);
-      couponCode = coupon.code;
-    }
-
-    // 3. Update session coupon details
-    const { error: updateErr } = await sb
-      .from("table_sessions")
-      .update({
-        coupon_code: couponCode,
-        discount_percent: discountPercent
-      })
-      .eq("id", id);
-
-    if (updateErr) throw updateErr;
-
-    // 4. Recalculate totals
-    const updated = await recalculateSessionTotals(id);
-    return NextResponse.json(updated);
+    return NextResponse.json(
+      mapTableSession(row.session_row as TableSession, (row.items_rows || []) as SessionItem[])
+    );
   } catch (e) {
     if (isPlanFeatureError(e)) {
       return NextResponse.json(

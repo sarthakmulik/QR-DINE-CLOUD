@@ -22,6 +22,11 @@ import {
   Check,
   Info,
 } from "lucide-react";
+import {
+  clearPendingIdempotencyKey,
+  getOrCreatePendingIdempotencyKey,
+  type PendingIdempotencyEntry,
+} from "@/lib/client-idempotency";
 import type { CustomOfferTemplateRow } from "@/lib/custom-offer-templates";
 import { usePlan } from "@/lib/contexts/plan-context";
 import { PlanUpgradePaywall } from "@/components/dashboard/plan-upgrade-paywall";
@@ -92,6 +97,8 @@ export default function PromotionsPage() {
   const [currentStep, setCurrentStep] = useState<WizardStep>(1);
   const [offerMode, setOfferMode] = useState<OfferMode>("custom");
   const messageInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const sendingCampaignRef = useRef(false);
+  const pendingCampaignKeyRef = useRef<PendingIdempotencyEntry | null>(null);
 
   // Custom offer writing state
   const [tplTitle, setTplTitle] = useState("");
@@ -323,23 +330,37 @@ export default function PromotionsPage() {
   }
 
   async function handleSendCampaign() {
+    if (sendingCampaignRef.current || busy) return;
+    sendingCampaignRef.current = true;
     setBusy(true);
     setFeedback(null);
     try {
       const usingCustom = offerMode === "custom" && Boolean(selectedCustomTemplateId);
+      const isoSchedule =
+        scheduleMode === "later" && scheduledFor
+          ? new Date(scheduledFor).toISOString()
+          : null;
+      const fingerprint = JSON.stringify({
+        customTemplateId: usingCustom ? selectedCustomTemplateId : null,
+        title: usingCustom ? null : quickTitle.trim(),
+        couponCode: usingCustom ? null : quickCoupon.trim(),
+        validUntil: usingCustom ? null : quickExpiry,
+        audience,
+        scheduledFor: isoSchedule,
+      });
+      const idempotencyKey = getOrCreatePendingIdempotencyKey(pendingCampaignKeyRef, fingerprint);
+
       const res = await fetch("/api/hotel/whatsapp/promotions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey,
           customTemplateId: usingCustom ? selectedCustomTemplateId : null,
           title: usingCustom ? undefined : quickTitle,
           couponCode: usingCustom ? undefined : quickCoupon,
           validUntil: usingCustom ? undefined : quickExpiry,
           audience,
-          scheduledFor:
-            scheduleMode === "later" && scheduledFor
-              ? new Date(scheduledFor).toISOString()
-              : null,
+          scheduledFor: isoSchedule,
         }),
       });
       const data = await res.json();
@@ -350,6 +371,7 @@ export default function PromotionsPage() {
         });
         return;
       }
+      clearPendingIdempotencyKey(pendingCampaignKeyRef);
       setFeedback({
         type: "success",
         text: data.deferredOutsideIst
@@ -359,6 +381,7 @@ export default function PromotionsPage() {
       setScheduledFor("");
       await loadData(audience);
     } finally {
+      sendingCampaignRef.current = false;
       setBusy(false);
     }
   }
